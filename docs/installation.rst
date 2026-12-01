@@ -167,7 +167,11 @@ mesher — are opt-in **extras**.
       pyEPR-quantum).
 
       **Best for:** Ansys-driven simulation. Requires an Ansys
-      AEDT license (typically Windows).
+      AEDT license (typically Windows). The pyaedt renderers
+      (``QHFSSEigenmodePyaedt``, ``QHFSSDrivenmodalPyaedt``,
+      ``QQ3DPyaedt``) need AEDT 2022.2 or newer; the COM renderers
+      (``QHFSSRenderer``, ``QQ3DRenderer``) go through pyEPR, not
+      pyaedt, and aren't affected by this.
 
    .. grid-item-card:: 🔺 Open FEM mesher (gmsh)
       :class-card: sd-border

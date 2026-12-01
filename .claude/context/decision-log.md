@@ -43,6 +43,29 @@ this file is for choices we made on purpose.
 
 ---
 
+## 2026-12-01 — pyaedt ≥ 1.0.1 on every Python (#1275)
+
+### pyaedt 0.2x dropped, not kept installable
+
+`[ansys]` and `[full]` require `pyaedt>=1.0.1`. Keeping 0.21–0.23
+installable alongside 1.x would need, per a static check of
+`renderer_ansys_pyaedt/` against pyaedt 0.21.0, one code change: the
+broadband driven-modal setup passing its frequencies by position again,
+because 0.2x spells the keyword `high_frquency`. The pin would have to
+exclude 0.24–0.28 one by one (`!=0.24.*` alone admits the later 0.2x
+releases). Fresh installs and `uv.lock` resolve to 1.x either way, so CI
+would no longer test 0.2x. pyaedt 1.x does not support AEDT older than
+2022.2, which 0.21 still drove over COM, so the pyaedt renderers inherit
+that floor. Users who need either stay on quantum-metal 0.10.2.
+
+Not done: an AEDT version check before `Desktop()` in
+`QPyaedt._initiate_renderer`. pyaedt's version table is internal
+(`ansys.aedt.core.internal.aedt_versions`), and on AEDT < 2022.2 the
+failure differs by install: `Exception("Unsupported AEDT version")` on
+Windows with pythonnet; without it (and on Linux), pyaedt 1.0.1 and 1.10
+choose gRPC before the version check and try to start AEDT over gRPC,
+which AEDT < 2022.2 does not have.
+
 ## 2026-10-10 — follow-ups to #1209 and #1229, pandas concat dtypes
 
 ### `fit_transmission` baseline slope: real, multiplicative, opt-in

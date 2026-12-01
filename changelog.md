@@ -10,7 +10,7 @@ The changelog for all releases can be found in the release page: [![Releases](ht
 
 ### Behavior changes
 
-- **The `[ansys]` and `[full]` extras now require pyaedt ≥ 1.0.1 on every Python version.** pyaedt 0.2x is no longer supported; before, Python < 3.14 got `pyaedt>=0.21,<0.24`. pyaedt 1.x supports Python 3.10 and later and has no numpy cap. The pyaedt renderers already call pyaedt 1.x by its current keyword names (#1272), and every keyword call in `renderer_ansys_pyaedt/` matches a parameter in both pyaedt 1.0.1 and 1.10. The broadband driven-modal setup now passes `low_frequency=` / `high_frequency=` by name. If you need pyaedt 0.2x, stay on quantum-metal 0.10.2.
+- **The `[ansys]` and `[full]` extras now require pyaedt ≥ 1.0.1 on every Python version.** pyaedt 0.2x is no longer supported; before, Python < 3.14 got `pyaedt>=0.21,<0.24`. pyaedt 1.x supports Python 3.10 and later and has no numpy cap. The pyaedt renderers already call pyaedt 1.x by its current keyword names (#1272), and every keyword call in `renderer_ansys_pyaedt/` matches a parameter in both pyaedt 1.0.1 and 1.10. The broadband driven-modal setup now passes `low_frequency=` / `high_frequency=` by name. pyaedt 1.x does not support AEDT releases older than 2022.2 (pyaedt 0.21 still drove them over COM), so the pyaedt renderers (`QHFSSEigenmodePyaedt`, `QHFSSDrivenmodalPyaedt`, `QQ3DPyaedt`) now need AEDT 2022.2 or newer. The COM renderers (`QHFSSRenderer`, `QQ3DRenderer`) and `run_epr()` go through pyEPR, not pyaedt, and are unaffected. If you need pyaedt 0.2x, or the pyaedt renderers on AEDT older than 2022.2, stay on quantum-metal 0.10.2.
 
 ### Fixed
 
