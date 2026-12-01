@@ -2258,49 +2258,21 @@ wheels = [
 
 [[package]]
 name = "pyaedt"
-version = "0.23.0"
-source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'darwin'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'darwin'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin'",
-]
-dependencies = [
-    { name = "defusedxml", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "grpcio", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "jsonschema", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "psutil", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "pydantic", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "pyedb", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "pyyaml", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "tomli-w", marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9c/d8/5769707ed9005b9b4f3d50cb9d859ba4574cdca2b4393be7507a01082047/pyaedt-0.23.0.tar.gz", hash = "sha256:7acb745cb6519d2cf3a39b9ced77f65ae18fb512fce9a3d2931575774b1ee536", size = 26879213, upload-time = "2025-11-27T19:31:34.602Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/7d/bbc3f5f10da10a0e195da17c381b74fe2f28c09207f8e74e441e90b84432/pyaedt-0.23.0-py3-none-any.whl", hash = "sha256:c421d1b529a99ac96753a67d790a2827cf76f36d27b48a29834f9a7e73c7346d", size = 7664478, upload-time = "2025-11-27T19:31:31.971Z" },
-]
-
-[[package]]
-name = "pyaedt"
 version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform == 'darwin'",
-    "python_full_version >= '3.14' and sys_platform != 'darwin'",
-]
 dependencies = [
-    { name = "ansys-tools-common", marker = "python_full_version >= '3.14'" },
-    { name = "defusedxml", marker = "python_full_version >= '3.14'" },
-    { name = "grpcio", marker = "python_full_version >= '3.14'" },
-    { name = "jsonschema", marker = "python_full_version >= '3.14'" },
+    { name = "ansys-tools-common", marker = "python_full_version >= '3.11.5'" },
+    { name = "defusedxml", marker = "python_full_version >= '3.11.5'" },
+    { name = "grpcio", marker = "python_full_version >= '3.11.5'" },
+    { name = "jsonschema", marker = "python_full_version >= '3.11.5'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
-    { name = "psutil", marker = "python_full_version >= '3.14'" },
-    { name = "pydantic", marker = "python_full_version >= '3.14'" },
-    { name = "pyedb", marker = "python_full_version >= '3.14'" },
-    { name = "pyyaml", marker = "python_full_version >= '3.14'" },
-    { name = "tomli-w", marker = "python_full_version >= '3.14'" },
+    { name = "psutil", marker = "python_full_version >= '3.11.5'" },
+    { name = "pydantic", marker = "python_full_version >= '3.11.5'" },
+    { name = "pyedb", marker = "python_full_version >= '3.11.5'" },
+    { name = "pyyaml", marker = "python_full_version >= '3.11.5'" },
+    { name = "tomli-w", marker = "python_full_version >= '3.11.5'" },
+    { name = "typing-extensions", marker = "python_full_version >= '3.11.5' and python_full_version < '3.13'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fd/ee/600ae0a1a7c1a1b39e12d1f77dc5b3c0efc619bd0fe40ddcef3e2890c2f9/pyaedt-1.7.0.tar.gz", hash = "sha256:97cfa148aa02a77b30cec96eec3b1f277a2f32e9e5aab7f885aa5465cff17b27", size = 27673550, upload-time = "2026-09-25T11:00:35.464Z" }
 wheels = [
@@ -2914,8 +2886,7 @@ dependencies = [
 
 [package.optional-dependencies]
 ansys = [
-    { name = "pyaedt", version = "0.23.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "pyaedt", version = "1.7.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
+    { name = "pyaedt", marker = "python_full_version >= '3.11.5'" },
     { name = "pyepr-quantum", marker = "python_full_version >= '3.11.5'" },
 ]
 fem = [
@@ -2923,8 +2894,7 @@ fem = [
 ]
 full = [
     { name = "gmsh", marker = "python_full_version >= '3.11.5'" },
-    { name = "pyaedt", version = "0.23.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
-    { name = "pyaedt", version = "1.7.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
+    { name = "pyaedt", marker = "python_full_version >= '3.11.5'" },
     { name = "pyepr-quantum", marker = "python_full_version >= '3.11.5'" },
     { name = "pyside6", marker = "python_full_version >= '3.11.5'" },
     { name = "qdarkstyle", marker = "python_full_version >= '3.11.5'" },
@@ -2984,10 +2954,8 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24.2" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "pint", specifier = ">=0.24.4" },
-    { name = "pyaedt", marker = "python_full_version >= '3.14' and extra == 'ansys'", specifier = ">=1.0.1" },
-    { name = "pyaedt", marker = "python_full_version >= '3.14' and extra == 'full'", specifier = ">=1.0.1" },
-    { name = "pyaedt", marker = "python_full_version < '3.14' and extra == 'ansys'", specifier = ">=0.21,<0.24" },
-    { name = "pyaedt", marker = "python_full_version < '3.14' and extra == 'full'", specifier = ">=0.21,<0.24" },
+    { name = "pyaedt", marker = "extra == 'ansys'", specifier = ">=1.0.1" },
+    { name = "pyaedt", marker = "extra == 'full'", specifier = ">=1.0.1" },
     { name = "pyepr-quantum", marker = "extra == 'ansys'", specifier = ">=1.0.2" },
     { name = "pyepr-quantum", marker = "extra == 'full'", specifier = ">=1.0.2" },
     { name = "pygments", specifier = ">=2.14.0" },

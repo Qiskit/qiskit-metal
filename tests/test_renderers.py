@@ -868,6 +868,75 @@ class TestRenderers(unittest.TestCase):
             open_pins=None
         )
 
+    def test_pyaedt_q3d_capacitance_all_passes_reads_solution_data(self):
+        """QQ3DPyaedt.get_capacitance_all_passes() called .iloc on
+        SolutionData.full_matrix_mag_phase[0], which pyaedt returns as
+        {expression: ndarray} (0.21 and 1.x alike), so it raised
+        AttributeError. Uses pyaedt's own SolutionData on a fake AEDT data
+        object, so AEDT is not needed."""
+        try:
+            from ansys.aedt.core.visualization.post.solution_data import (
+                SolutionData,
+            )
+        except ImportError:
+            self.skipTest("pyaedt is not installed")
+        from qiskit_metal.renderers.renderer_ansys_pyaedt import q3d_renderer_aedt
+
+        passes = [1.0, 2.0, 3.0]
+        caps = {  # expression -> magnitude per pass, in fF
+            "C(a,a)": [100.0, 101.0, 102.0],
+            "C(a,b)": [-5.0, -5.5, -6.0],
+            "C(b,a)": [-5.0, -5.5, -6.0],
+            "C(b,b)": [90.0, 91.0, 92.0],
+        }
+
+        class FakeAedtData:
+            """The calls SolutionData makes on AEDT's solution-data object,
+            for one frequency (5 GHz) and three adaptive passes."""
+
+            def GetDataExpressions(self):
+                return list(caps)
+
+            def GetSweepNames(self):
+                return ["Freq", "Pass"]
+
+            def GetDesignVariableNames(self):
+                return []
+
+            def GetSweepValues(self, name, _si):
+                return passes if name == "Pass" else [5.0] * len(passes)
+
+            def GetSweepUnits(self, name):
+                return "GHz" if name == "Freq" else ""
+
+            def GetRealDataValues(self, expression, _si):
+                return caps[expression]
+
+            def IsDataComplex(self, expression):
+                return False
+
+            def GetDataUnits(self, expression):
+                return "fF"
+
+        renderer = object.__new__(QQ3DPyaedt)
+        renderer._design = MagicMock()
+        renderer.current_app = MagicMock()
+        renderer.current_app.matrices[0].get_sources_for_plot.return_value = list(caps)
+        renderer.current_app.post.get_solution_data.return_value = SolutionData(
+            [FakeAedtData()]
+        )
+        with patch.object(q3d_renderer_aedt, "settings", MagicMock()):
+            result = renderer.get_capacitance_all_passes("Setup1")
+
+        self.assertEqual(list(result), [5.0])
+        freq, *matrices = result[5.0]
+        self.assertEqual(freq, 5.0)
+        self.assertEqual(len(matrices), 3)
+        self.assertEqual(list(matrices[0].index), ["a", "b"])
+        self.assertEqual(matrices[0].loc["a", "a"], 100.0)
+        self.assertEqual(matrices[1].loc["a", "b"], 5.5)  # magnitude of -5.5
+        self.assertEqual(matrices[2].loc["b", "b"], 92.0)
+
     def test_pyaedt_eigenmode_analyze_setup_adds_missing_setup(self):
         """QHFSSEigenmodePyaedt.analyze_setup() added a missing setup with
         add_hfss_dm_setup, which only the driven-modal class has

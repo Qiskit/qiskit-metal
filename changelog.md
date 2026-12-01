@@ -6,6 +6,17 @@ For the offical user-facing changelog for a particular release can be found in t
 
 The changelog for all releases can be found in the release page: [![Releases](https://img.shields.io/github/release/Qiskit/qiskit-metal.svg?style=popout-square)](https://github.com/Qiskit/qiskit-metal/releases)
 
+## Unreleased
+
+### Behavior changes
+
+- **The `[ansys]` and `[full]` extras now require pyaedt ≥ 1.0.1 on every Python version.** pyaedt 0.2x is no longer supported; before, Python < 3.14 got `pyaedt>=0.21,<0.24`. pyaedt 1.x supports Python 3.10 and later and has no numpy cap. The pyaedt renderers already call pyaedt 1.x by its current keyword names (#1272), and every keyword call in `renderer_ansys_pyaedt/` matches a parameter in both pyaedt 1.0.1 and 1.10. The broadband driven-modal setup now passes `low_frequency=` / `high_frequency=` by name. If you need pyaedt 0.2x, stay on quantum-metal 0.10.2.
+
+### Fixed
+
+- **`QQ3DPyaedt.get_capacitance_all_passes()` raised `AttributeError: 'dict' object has no attribute 'iloc'`.** It read pyaedt's `full_matrix_mag_phase[0]` as a DataFrame, but pyaedt (0.21 and 1.x alike) returns it as `{expression: ndarray}`. It now reads each expression per pass with `SolutionData.get_expression_data()`, and each frequency gets its own list. A new test runs the method on pyaedt's own `SolutionData`. Checked in AEDT 2026.1 with the Q3D multiplanar tutorial on Python 3.12 and pyaedt 1.7: three per-pass matrices, and the last pass matches AEDT's `LastAdaptive` solution.
+- **`hfss_renderer_aedt` module docstring** used the pyaedt 0.x import path (`from pyaedt.hfss import Hfss`); it now uses `from ansys.aedt.core import Hfss`.
+
 ## Quantum Metal v0.10.2 (pyaedt 1.x renderers)
 
 ### Fixed

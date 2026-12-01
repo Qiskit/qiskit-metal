@@ -180,10 +180,8 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
             new_setup.props["MaximumPasses"] = MaximumPasses
         elif SolveType == "Broadband":
             new_setup.enable_adaptive_setup_broadband(
-                # Positional: pyaedt 0.2x spells this keyword "high_frquency",
-                # pyaedt 1.x spells it "high_frequency".
-                f"{BroadbandLowFreq}GHz",
-                f"{BroadbandHighFreq}GHz",
+                low_frequency=f"{BroadbandLowFreq}GHz",
+                high_frequency=f"{BroadbandHighFreq}GHz",
                 max_passes=MaximumPasses,
                 max_delta_s=MaxDeltaE,
             )

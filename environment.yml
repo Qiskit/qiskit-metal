@@ -21,8 +21,7 @@ dependencies:
   - cython<3.0.0
   - pip
   - pip:
-      - pyaedt>=0.21,<0.24; python_version < '3.14' # Synced with pyproject.toml (0.24 had bugs).
-      - pyaedt>=1.0.1; python_version >= '3.14' # 0.2x needs numpy<2.3, which has no cp314 wheels.
+      - pyaedt>=1.0.1 # Synced with pyproject.toml (1.x only).
       - gmsh>=4.15.0,<5
       - scikit-fem>=12
       - gdstk~=0.9 # Used to be gdspy>=1.6.12

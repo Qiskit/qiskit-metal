@@ -1,21 +1,20 @@
-"""
-Variables
+"""HFSS renderer built on pyaedt (``ansys.aedt.core``, pyaedt 1.x).
 
-from pyaedt.HFSS import HFSS
-with HFSS as hfss:
-     hfss["dim"] = "1mm"   # design variable
-     hfss["$dim"] = "1mm"  # project variable
+Variables::
 
-Modeler
+    from ansys.aedt.core import Hfss
 
-# Create a box, assign variables, and assign materials.
+    with Hfss() as hfss:
+        hfss["dim"] = "1mm"   # design variable
+        hfss["$dim"] = "1mm"  # project variable
 
-from pyaedt.hfss import Hfss
-with Hfss as hfss:
-     hfss.modeler.create_box([0, 0, 0], [10, "dim", 10],
-                             "mybox", "aluminum")
+Modeler (create a box, assign variables and a material)::
 
+    from ansys.aedt.core import Hfss
 
+    with Hfss() as hfss:
+        hfss.modeler.create_box([0, 0, 0], [10, "dim", 10],
+                                name="mybox", material="aluminum")
 """
 
 from typing import List, Tuple, Union
