@@ -25,6 +25,7 @@ in a lite install adds zero heavy dependencies.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import time
 from typing import Any
 
@@ -70,13 +71,6 @@ def _has_cudss() -> bool:
             return True
         except Exception:
             pass
-    if _has_spec("cupy.cuda.cudss"):
-        try:
-            import cupy.cuda.cudss  # noqa: F401
-
-            return True
-        except Exception:
-            pass
     return False
 
 
@@ -113,6 +107,17 @@ def select_linear_backend(preferred: str = "auto", *, spd: bool = False) -> str:
             f"Available backends: {avail}."
         )
     return preferred
+
+
+def _solve_cols(b: np.ndarray, solve_1d) -> np.ndarray:
+    """Solve 1D vector or 2D column-stacked RHS using a 1D column solver."""
+    if b.ndim == 1:
+        return solve_1d(b)
+    if b.ndim == 2:
+        return np.column_stack([solve_1d(b[:, j]) for j in range(b.shape[1])])
+    raise ValueError(
+        f"Expected 1D or 2D RHS array, got {b.ndim}D with shape {b.shape}."
+    )
 
 
 class SparseFactorizer:
@@ -229,19 +234,22 @@ class SparseFactorizer:
             return self._solver.solve(b)
 
         if self.backend_used == "cholmod":
-            if b.ndim == 1:
-                return self._solver(b)
-            return np.column_stack([self._solver(b[:, j]) for j in range(b.shape[1])])
+            return _solve_cols(b, self._solver)
 
         if self.backend_used == "cudss":
             import cupy as cp
 
             kind, solver = self._solver
             assert kind == "nvmath"
-            b_gpu = cp.asarray(b, dtype=self._device_matrix.dtype)
-            solver.reset_operands(b=b_gpu)
-            x_gpu = solver.solve()
-            return cp.asnumpy(x_gpu)
+            dtype = self._device_matrix.dtype
+
+            def _solve_cudss_1d(vec_np: np.ndarray) -> np.ndarray:
+                b_gpu = cp.asarray(vec_np, dtype=dtype)
+                solver.reset_operands(b=b_gpu)
+                x_gpu = solver.solve()
+                return cp.asnumpy(x_gpu)
+
+            return _solve_cols(b, _solve_cudss_1d)
 
         if self.backend_used == "cupy_iterative":
             import cupy as cp
@@ -251,21 +259,20 @@ class SparseFactorizer:
             n = self.shape[0]
             dtype = self._device_matrix.dtype
             precond = LinearOperator((n, n), matvec=lambda v: inv_diag * v, dtype=dtype)
+            tol_key = "rtol" if "rtol" in inspect.signature(gmres).parameters else "tol"
 
             def _solve_1d(vec_np: np.ndarray) -> np.ndarray:
+                kwargs = {"M": precond, tol_key: 1e-10}
                 x_g, info = gmres(
                     self._device_matrix,
                     cp.asarray(vec_np, dtype=dtype),
-                    M=precond,
-                    rtol=1e-10,
+                    **kwargs,
                 )
                 if info != 0:
                     raise RuntimeError(f"CuPy GMRES failed to converge (info={info}).")
                 return cp.asnumpy(x_g)
 
-            if b.ndim == 1:
-                return _solve_1d(b)
-            return np.column_stack([_solve_1d(b[:, j]) for j in range(b.shape[1])])
+            return _solve_cols(b, _solve_1d)
 
         if self.backend_used == "petsc":
             from petsc4py import PETSc
@@ -278,9 +285,7 @@ class SparseFactorizer:
                 self._petsc_ksp.solve(vb, vx)
                 return vx.getArray().copy()
 
-            if b.ndim == 1:
-                return _solve_1d(b)
-            return np.column_stack([_solve_1d(b[:, j]) for j in range(b.shape[1])])
+            return _solve_cols(b, _solve_1d)
 
         raise RuntimeError(f"Unsupported backend state {self.backend_used!r}.")
 

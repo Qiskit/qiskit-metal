@@ -13,12 +13,17 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
+import sys
+import types
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import scipy.linalg as la
 import scipy.sparse as sp
+import scipy.sparse.linalg as spla
 
 from qiskit_metal import designs
 from qiskit_metal.analyses.fem.linear_solver import (
@@ -69,6 +74,168 @@ class TestSparseFactorizer(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             select_linear_backend("nonexistent_solver")
+
+    def test_mocked_cudss_and_cupy_iterative_dispatch(self):
+        """cuDSS solves 1D/2D RHS column-wise via 1D reset_operands; GMRES handles rtol/tol."""
+        n = 16
+        rng = np.random.default_rng(19)
+        B = sp.diags([-1.0, 5.0, -1.0], [-1, 0, 1], shape=(n, n), format="csc")
+        x1_true = rng.normal(size=n)
+        rhs1 = B @ x1_true
+        x2_true = rng.normal(size=(n, 2))
+        rhs2 = B @ x2_true
+
+        def _make_fake_pkg(name: str, *, is_pkg: bool = True) -> types.ModuleType:
+            mod = types.ModuleType(name)
+            mod.__spec__ = importlib.machinery.ModuleSpec(name, None, is_package=is_pkg)
+            if is_pkg:
+                mod.__path__ = []
+            return mod
+
+        class _GpuArray(np.ndarray):
+            def get(self) -> np.ndarray:
+                return np.asarray(self)
+
+        fake_cp = _make_fake_pkg("cupy")
+        fake_cp.asarray = lambda a, dtype=None: np.asarray(a, dtype=dtype).view(
+            _GpuArray
+        )
+        fake_cp.asnumpy = lambda a: np.asarray(a)
+        fake_cp.zeros = lambda shape, dtype=float: np.zeros(shape, dtype=dtype).view(
+            _GpuArray
+        )
+        fake_cp_cuda = _make_fake_pkg("cupy.cuda")
+        fake_cp_runtime = _make_fake_pkg("cupy.cuda.runtime", is_pkg=False)
+        fake_cp_runtime.getDeviceCount = lambda: 1
+        fake_cp_cudss = _make_fake_pkg("cupy.cuda.cudss", is_pkg=False)
+        fake_cp_cuda.runtime = fake_cp_runtime
+        fake_cp_cuda.cudss = fake_cp_cudss
+        fake_cp.cuda = fake_cp_cuda
+
+        class _FakeGpuCsr:
+            def __init__(self, mat: sp.csr_matrix):
+                self._mat = mat
+                self.dtype = mat.dtype
+
+            def diagonal(self) -> _GpuArray:
+                return self._mat.diagonal().view(_GpuArray)
+
+        fake_cpx = _make_fake_pkg("cupyx")
+        fake_cpx_scipy = _make_fake_pkg("cupyx.scipy")
+        fake_cpx_sp = _make_fake_pkg("cupyx.scipy.sparse")
+        fake_cpx_sp.csr_matrix = _FakeGpuCsr
+
+        seen_gmres_kwargs: list[dict] = []
+
+        class _FakeLinearOperator:
+            def __init__(self, shape, matvec=None, dtype=None):
+                self.shape = shape
+                self.matvec = matvec
+                self.dtype = dtype
+
+        def _gmres_rtol(A_gpu, b_gpu, M=None, rtol=1e-5):
+            seen_gmres_kwargs.append(
+                {"mode": "rtol", "rtol": rtol, "has_M": M is not None}
+            )
+            return np.asarray(spla.spsolve(A_gpu._mat.tocsc(), np.asarray(b_gpu))).view(
+                _GpuArray
+            ), 0
+
+        def _gmres_tol(A_gpu, b_gpu, M=None, tol=1e-5):
+            seen_gmres_kwargs.append(
+                {"mode": "tol", "tol": tol, "has_M": M is not None}
+            )
+            return np.asarray(spla.spsolve(A_gpu._mat.tocsc(), np.asarray(b_gpu))).view(
+                _GpuArray
+            ), 0
+
+        fake_cpx_sp_linalg = _make_fake_pkg("cupyx.scipy.sparse.linalg", is_pkg=False)
+        fake_cpx_sp_linalg.LinearOperator = _FakeLinearOperator
+        fake_cpx_sp_linalg.gmres = _gmres_rtol
+        fake_cpx_sp.linalg = fake_cpx_sp_linalg
+        fake_cpx_scipy.sparse = fake_cpx_sp
+        fake_cpx.scipy = fake_cpx_scipy
+
+        recorded_rhs_shapes: list[tuple[int, ...]] = []
+
+        class _FakeDirectSolver:
+            def __init__(self, csr_gpu, dummy_rhs):
+                self._mat = csr_gpu._mat.tocsc()
+                self._b = np.asarray(dummy_rhs)
+
+            def plan(self):
+                return None
+
+            def factorize(self):
+                self._lu = spla.splu(self._mat)
+
+            def reset_operands(self, *, b):
+                recorded_rhs_shapes.append(tuple(np.asarray(b).shape))
+                self._b = np.asarray(b)
+
+            def solve(self):
+                return self._lu.solve(self._b).view(_GpuArray)
+
+            def free(self):
+                return None
+
+        fake_nv = _make_fake_pkg("nvmath")
+        fake_nv_sp = _make_fake_pkg("nvmath.sparse")
+        fake_nv_adv = _make_fake_pkg("nvmath.sparse.advanced", is_pkg=False)
+        fake_nv_adv.DirectSolver = _FakeDirectSolver
+        fake_nv_sp.advanced = fake_nv_adv
+        fake_nv.sparse = fake_nv_sp
+
+        # Without nvmath, _has_cudss must return False even if cupy.cuda.cudss exists
+        cupy_only = {
+            "cupy": fake_cp,
+            "cupy.cuda": fake_cp_cuda,
+            "cupy.cuda.runtime": fake_cp_runtime,
+            "cupy.cuda.cudss": fake_cp_cudss,
+            "cupyx": fake_cpx,
+            "cupyx.scipy": fake_cpx_scipy,
+            "cupyx.scipy.sparse": fake_cpx_sp,
+            "cupyx.scipy.sparse.linalg": fake_cpx_sp_linalg,
+            "nvmath": None,
+            "nvmath.sparse": None,
+            "nvmath.sparse.advanced": None,
+        }
+        with patch.dict(sys.modules, cupy_only):
+            avail_no_nvmath = available_linear_backends()
+            self.assertNotIn("cudss", avail_no_nvmath)
+            self.assertIn("cupy_iterative", avail_no_nvmath)
+
+        # With nvmath present, cudss solves both 1D and 2D RHS strictly 1D per column
+        full_gpu = dict(cupy_only)
+        full_gpu.update(
+            {
+                "nvmath": fake_nv,
+                "nvmath.sparse": fake_nv_sp,
+                "nvmath.sparse.advanced": fake_nv_adv,
+            }
+        )
+        with patch.dict(sys.modules, full_gpu):
+            self.assertIn("cudss", available_linear_backends())
+            with SparseFactorizer(B, backend="cudss") as fac:
+                self.assertEqual(fac.backend_used, "cudss")
+                sol1 = fac.solve(rhs1)
+                sol2 = fac.solve(rhs2)
+                np.testing.assert_allclose(sol1, x1_true, rtol=1e-12)
+                np.testing.assert_allclose(sol2, x2_true, rtol=1e-12)
+                self.assertEqual(recorded_rhs_shapes, [(n,), (n,), (n,)])
+
+            # cupy_iterative with modern rtol signature
+            with SparseFactorizer(B, backend="cupy_iterative") as fac_it:
+                np.testing.assert_allclose(fac_it.solve(rhs1), x1_true, rtol=1e-12)
+                np.testing.assert_allclose(fac_it.solve(rhs2), x2_true, rtol=1e-12)
+
+            # cupy_iterative with legacy tol-only signature
+            fake_cpx_sp_linalg.gmres = _gmres_tol
+            with SparseFactorizer(B, backend="cupy_iterative") as fac_it_tol:
+                np.testing.assert_allclose(fac_it_tol.solve(rhs1), x1_true, rtol=1e-12)
+
+        self.assertEqual(seen_gmres_kwargs[0]["mode"], "rtol")
+        self.assertEqual(seen_gmres_kwargs[-1]["mode"], "tol")
 
 
 @unittest.skipUnless(_HAS_SKFEM, "scikit-fem not installed")
