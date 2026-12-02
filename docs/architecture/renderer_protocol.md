@@ -171,3 +171,42 @@ If you change `QRenderer` or `QRendererAnalysis` abstract surface:
 1. Update the TL;DR counts.
 2. Add the new method to the matrix and verify every existing
    renderer implements it (or is intentionally exempt).
+
+## Stage 3: `SolverBackend` contract
+
+New solver backends (both built-in, such as `skfem`, and downstream plugins
+such as `quantum-metal-palace`) implement the `@runtime_checkable`
+[`SolverBackend`](../../src/qiskit_metal/analyses/simulation/results.py)
+protocol alongside inheriting `QRendererAnalysis`:
+
+```python
+class MyBackend(QRendererAnalysis):
+    capabilities: Capabilities = Capabilities(...)
+    def prepare(self, problem: SimulationProblem) -> None: ...
+    def solve(self, study) -> EigenmodeResult | Capacitance | Network | Inductance: ...
+```
+
+Requirements for conforming backends:
+
+1. **Capabilities (`capabilities.py`)**: Declare a `Capabilities` instance as a
+   class attribute (and register built-in renderers in `BUILTIN`). `QSimulation`
+   runs `capabilities.check(requirements_from_problem(problem, study), study)`
+   before `prepare()`. Unsupported studies/ports/boundaries/outputs fail fast
+   with `BackendCapabilityError`; user-modified settings that the backend does
+   not honor (e.g. `max_passes` on a single-pass solver) log a warning and are
+   recorded in `Provenance.ignored_settings`.
+2. **Materials (`materials.py`)**: Never hard-code permittivity or loss tangent.
+   Resolve materials through `resolve_design_materials` / `resolve_material`
+   (honoring `sim.model.materials` > layer-stack columns > `default_materials()`),
+   raise `UnresolvedMaterialError` on unknown materials, and record used values
+   in `Provenance.materials` (`"not set"` when loss tangent is absent).
+3. **Structured results & provenance (`results.py`)**: Return `EigenmodeResult`
+   (or `Modes`), `Capacitance`, `Network`, or `Inductance` with explicit units,
+   `MeshStats` (`elements`, `unknowns`, `h_min`, `h_max`, `mesh_id`,
+   `element_order`), and `Provenance`. Single-pass solvers set `converged=None`
+   and provide single-row `Convergence` tables (multi-point convergence is built
+   by sweeping `MeshSpec`s).
+4. **The P1-trap rule**: Lowest-order edge-element eigenmodes (`order=1`) carry
+   P1 static electrostatics on the same mesh. `Capacitance.assert_compatible_with_mode()`
+   enforces matching `element_order` and `mesh_id` whenever electrostatic and
+   eigenmode results are combined.

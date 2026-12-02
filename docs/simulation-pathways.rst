@@ -79,6 +79,16 @@ What each computes and needs
        `pypalace <https://pypalace.readthedocs.io/>`_ is another Palace
        toolkit with a Quantum Metal gmsh export.
 
+Backend capability matrix
+=========================
+
+Generated automatically at docs build time from the active backend
+capability registry (``qiskit_metal.analyses.simulation.capabilities``):
+
+.. {{ QM_CAPABILITY_TABLE_ANCHOR }}
+
+{{ QM_CAPABILITY_TABLE }}
+
 Where each lives in Quantum Metal
 =================================
 

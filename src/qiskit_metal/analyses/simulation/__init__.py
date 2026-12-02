@@ -24,3 +24,45 @@ from qiskit_metal import config
 from qiskit_metal.analyses.simulation.lumped_elements import LumpedElementsSim
 from qiskit_metal.analyses.simulation.eigenmode import EigenmodeSim
 from qiskit_metal.analyses.simulation.scattering_impedance import ScatteringImpedanceSim
+from qiskit_metal.analyses.simulation.materials import (
+    Material,
+    UnresolvedMaterialError,
+    default_materials,
+    materials_provenance,
+    resolve_design_materials,
+    resolve_material,
+)
+from qiskit_metal.analyses.simulation.results import (
+    Capacitance,
+    Convergence,
+    EigenmodeResult,
+    Inductance,
+    JunctionEPR,
+    MeshStats,
+    Modes,
+    Network,
+    Provenance,
+    SolverBackend,
+)
+
+__all__ = [
+    "Capacitance",
+    "Convergence",
+    "EigenmodeResult",
+    "EigenmodeSim",
+    "Inductance",
+    "JunctionEPR",
+    "LumpedElementsSim",
+    "Material",
+    "MeshStats",
+    "Modes",
+    "Network",
+    "Provenance",
+    "ScatteringImpedanceSim",
+    "SolverBackend",
+    "UnresolvedMaterialError",
+    "default_materials",
+    "materials_provenance",
+    "resolve_design_materials",
+    "resolve_material",
+]

@@ -394,15 +394,20 @@ class ElmerRunner:
         return [i + 1 for i in range(len(self.solver))]
 
     def load_materials(
-        self, material_names: list[str], config_file: str = None
+        self,
+        material_names: list[str],
+        config_file: str = None,
+        material_overrides: dict[str, dict] | None = None,
     ) -> list[int]:
-        """Function to load the materials (from YAML configuration if specified).
+        """Function to load the materials (from YAML configuration or overrides if specified).
 
         Args:
             material_names (list[str]): Material names.
             config_file (str): Optional YAML configuration file
                                 to load the simulation from.
                                 Defaults to None.
+            material_overrides (dict): Optional mapping of material name to
+                                Elmer material property dict. Defaults to None.
 
         Returns:
             list[int]: Returns a list of materials that are loaded and active.
@@ -410,7 +415,9 @@ class ElmerRunner:
         if config_file is not None:
             opts = self._read_yaml_to_dict(config_file)
         else:
-            opts = materials
+            opts = dict(materials)
+        if material_overrides:
+            opts = {**opts, **material_overrides}
         for name in material_names:
             if name not in opts.keys():
                 raise ValueError(

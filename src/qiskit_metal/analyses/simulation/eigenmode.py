@@ -126,6 +126,55 @@ class EigenmodeSim(QSimulation):
         # wipe data from the previous run (if any)
         self.clear_data()
 
+        if self._is_solver_backend():
+            from qiskit_metal.analyses.simulation.problem import (
+                SimulationProblem,
+                study_from_setup,
+            )
+            from qiskit_metal.analyses.simulation.results import EigenmodeResult
+
+            problem = SimulationProblem.from_run_args(
+                self.design,
+                components=components,
+                open_terminations=open_terminations,
+                port_list=port_list,
+                jj_to_port=jj_to_port,
+                ignored_jjs=ignored_jjs,
+                box_plus_buffer=box_plus_buffer,
+            )
+            study = study_from_setup("eigenmode", self.setup, self.default_setup)
+            result, _ = self._run_neutral(
+                problem=problem,
+                study=study,
+                outputs=("frequencies",),
+            )
+            if isinstance(result, EigenmodeResult):
+                modes = result.modes
+                self.junction_epr = result.junction_epr
+                conv = result.convergence
+            else:
+                modes = result
+                self.junction_epr = None
+                conv = getattr(result, "convergence", None)
+            self.modes = modes
+            base_name = (
+                name
+                if name is not None
+                else (self.design.name if self.design is not None else "design")
+            )
+            renderer_design_name = f"{base_name}_{self.renderer_name}"
+            setup_name = str(self.setup.get("name") or "eigenmode")
+            self.sim_setup_name = setup_name
+            mode_freqs = list(modes.freq_ghz)
+            self.convergence_f = pd.DataFrame(
+                [mode_freqs],
+                index=[1],
+                columns=[f"Mode {i + 1} (GHz)" for i in range(len(mode_freqs))],
+            )
+            if conv is not None:
+                self.convergence_t = conv.table
+            return renderer_design_name, self.sim_setup_name
+
         if not self.renderer_initialized:
             self._initialize_renderer()
 
