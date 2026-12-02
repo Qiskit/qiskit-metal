@@ -438,6 +438,16 @@ def _fill_showcase(app, docname, source):
         source[0] = text
 
 
+def _fill_capability_table(app, docname, source):
+    """Render the solver-backend capability table from the code registry."""
+    if docname == "simulation-pathways":
+        marker = "{{ QM_CAPABILITY_TABLE }}"
+        if marker in source[0]:
+            from qiskit_metal.analyses.simulation.capabilities import capability_table
+
+            source[0] = source[0].replace(marker, capability_table("rst"))
+
+
 def _touch_icon(app, pagename, templatename, context, doctree):
     """Link the home-screen icon (the favicon itself is ``html_favicon``)."""
     link = (
@@ -504,6 +514,7 @@ def setup(app):
     app.connect("builder-inited", _check_paths)
     app.connect("source-read", _fill_choose_your_path)
     app.connect("source-read", _fill_showcase)
+    app.connect("source-read", _fill_capability_table)
     app.connect("source-read", _fill_home_showcase)
     app.connect("html-page-context", _nb_nav)
     app.connect("html-page-context", _touch_icon)
