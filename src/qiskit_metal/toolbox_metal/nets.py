@@ -263,37 +263,48 @@ def galvanic_nets(
             thickness_z[layer] = layer_thickness_z(design, layer)
         return thickness_z[layer]
 
-    # Union of touching shapes, in the order QElmerRenderer.assign_nets used.
-    net_of = {k: -1 for k in phys}
-    idxs = list(range(len(table)))
-    netlist_id = 0
-    while len(idxs) != 0:
-        i = idxs.pop(0)
+    # Union-Find over touching shapes (handles multi-layer bridges and loops
+    # without premature early-exit splits).
+    n_shapes = len(table)
+    parent = list(range(n_shapes))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for i in range(n_shapes):
         row_i = table.iloc[i]
         thick_i, z_i = layer_tz(row_i["layer"])
-        if net_of[phys[i]] == -1:
-            net_of[phys[i]] = netlist_id
-        for j in idxs:
+        lo_i, hi_i = (z_i, z_i + thick_i) if thick_i >= 0 else (z_i + thick_i, z_i)
+        for j in range(i + 1, n_shapes):
             row_j = table.iloc[j]
             thick_j, z_j = layer_tz(row_j["layer"])
+            lo_j, hi_j = (z_j, z_j + thick_j) if thick_j >= 0 else (z_j + thick_j, z_j)
             layers_touch = (
                 row_i["layer"] == row_j["layer"]
-                or z_j == z_i
-                or z_i + thick_i == z_j
-                or z_j + thick_j == z_i
+                or max(lo_i, lo_j) <= min(hi_i, hi_j) + 1e-12
             )
             touching = row_i["geometry"].distance(row_j["geometry"]) == 0.0
             if touching and row_i["chip"] == row_j["chip"] and layers_touch:
-                if net_of[phys[j]] == -1:
-                    net_of[phys[j]] = net_of[phys[i]]
-                elif net_of[phys[j]] != net_of[phys[i]]:
-                    net_id_i = net_of[phys[i]]
-                    for k, v in net_of.items():
-                        if v == net_id_i:
-                            net_of[k] = net_of[phys[j]]
-        if -1 not in net_of.values():
-            break
-        netlist_id = max(net_of.values()) + 1
+                _union(i, j)
+
+    root_to_net: dict[int, int] = {}
+    net_of: dict[str, int] = {}
+    for i in range(n_shapes):
+        r = _find(i)
+        if r not in root_to_net:
+            root_to_net[r] = len(root_to_net)
+        net_of[phys[i]] = root_to_net[r]
 
     grounded = set(grounded_geometries(design, table, open_pins))
     gnd_ids = {net for name, net in net_of.items() if name in grounded}

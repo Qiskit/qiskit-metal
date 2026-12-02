@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Union, List, Optional
 from collections import defaultdict
 import pandas as pd
@@ -117,7 +118,7 @@ class QGmshRenderer(QRenderer):
     def __init__(
         self,
         design: "MultiPlanar",
-        layer_types: Union[dict, None] = None,
+        layer_types: Union[dict, str, None] = None,
         initiate=True,
         options: Dict = None,
     ):
@@ -135,7 +136,12 @@ class QGmshRenderer(QRenderer):
         self._model_name = "gmsh_model"
 
         default_layer_types = dict(metal=[1], dielectric=[3])
-        self.layer_types = default_layer_types if layer_types is None else layer_types
+        if layer_types == "auto":
+            self.layer_types = self.layer_types_from_design(design)
+        else:
+            self.layer_types = (
+                default_layer_types if layer_types is None else layer_types
+            )
 
         self.bounds_handler = BoundsForPathAndPolyTables(self.design)
 
@@ -1769,6 +1775,31 @@ class QGmshRenderer(QRenderer):
 
         self.define_mesh_properties()
         gmsh.model.mesh.generate(dim=dim)
+        mesh_opts = self.options.mesh
+        raw_order = mesh_opts.get("element_order", 1)
+        element_order = (
+            1
+            if (raw_order is None or isinstance(raw_order, dict))
+            else int(self.parse_value(raw_order))
+        )
+        if element_order > 1:
+            gmsh.model.mesh.setOrder(element_order)
+            raw_opt = mesh_opts.get("high_order_optimize", 1)
+            opt_level = (
+                1
+                if (raw_opt is None or isinstance(raw_opt, dict))
+                else int(self.parse_value(raw_opt))
+            )
+            if opt_level > 0:
+                method = "HighOrderFastCurving" if opt_level >= 2 else "HighOrder"
+                try:
+                    gmsh.model.mesh.optimize(method)
+                except Exception as exc:  # pragma: no cover - version-dependent
+                    self.logger.warning(
+                        "Gmsh high-order mesh optimization (%s) failed: %s",
+                        method,
+                        exc,
+                    )
         self.assign_mesh_color()
 
     def assign_mesh_color(self):
@@ -1859,7 +1890,13 @@ class QGmshRenderer(QRenderer):
             )
             gmsh.fltk.run()
 
-    def export_mesh(self, filepath: str, scaling_factor: float = 1e-3):
+    def export_mesh(
+        self,
+        filepath: str,
+        scaling_factor: float = 1e-3,
+        *,
+        return_unit: bool = False,
+    ):
         """Export mesh from Gmsh into a file.
         Supported formats: (.msh, .msh2, .mesh).
 
@@ -1873,7 +1910,7 @@ class QGmshRenderer(QRenderer):
             self.logger.error(
                 "RENDERER ERROR: filename needs to have a .msh extension. Exporting failed."
             )
-            return
+            return None
 
         import os
         from pathlib import Path
@@ -1882,8 +1919,183 @@ class QGmshRenderer(QRenderer):
         if not os.path.exists(par_dir):
             raise ValueError(f"Directory not found: {par_dir}")
 
-        gmsh.option.setNumber("Mesh.ScalingFactor", scaling_factor)
-        gmsh.write(filepath)
+        unit_in_meters = {
+            "m": 1.0,
+            "meter": 1.0,
+            "meters": 1.0,
+            "cm": 1e-2,
+            "mm": 1e-3,
+            "um": 1e-6,
+            "nm": 1e-9,
+        }
+        prev_scale = gmsh.option.getNumber("Mesh.ScalingFactor")
+        try:
+            gmsh.option.setNumber("Mesh.ScalingFactor", scaling_factor)
+            gmsh.write(filepath)
+        finally:
+            gmsh.option.setNumber("Mesh.ScalingFactor", prev_scale)
+
+        if return_unit:
+            design_unit = str(self.design.get_units()).strip().lower()
+            src_m = unit_in_meters.get(design_unit, 1e-3)
+            out_m = src_m / float(scaling_factor)
+            canonical = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9}
+            resolved_unit = f"scaled({scaling_factor:g})"
+            for uname, u_m in canonical.items():
+                if math.isclose(out_m, u_m, rel_tol=1e-9, abs_tol=0.0):
+                    resolved_unit = uname
+                    break
+            return {
+                "filepath": str(filepath),
+                "unit": resolved_unit,
+                "scaling_factor": float(scaling_factor),
+            }
+        return None
+
+    def export_mesh_with_unit(self, filepath: str, unit: str = "m") -> dict:
+        """Export the Gmsh mesh in an explicit length unit (``'m'``, ``'cm'``,
+        ``'mm'``, ``'um'``, or ``'nm'``), computing ``Mesh.ScalingFactor``
+        from ``self.design.get_units()``.
+        """
+        unit_in_meters = {
+            "m": 1.0,
+            "meter": 1.0,
+            "meters": 1.0,
+            "cm": 1e-2,
+            "mm": 1e-3,
+            "um": 1e-6,
+            "nm": 1e-9,
+        }
+        key = str(unit).strip().lower()
+        if key not in unit_in_meters:
+            raise ValueError(
+                f"Unsupported unit {unit!r}. Expected one of: m, cm, mm, um, nm."
+            )
+        design_unit = str(self.design.get_units()).strip().lower()
+        src_m = unit_in_meters.get(design_unit)
+        if src_m is None:
+            raise ValueError(f"Unsupported design unit {design_unit!r}.")
+        scaling_factor = src_m / unit_in_meters[key]
+        return self.export_mesh(
+            filepath, scaling_factor=scaling_factor, return_unit=True
+        )
+
+    def verify_mesh_topology(self, *, strict: bool = False) -> dict:
+        """Inspect active Gmsh mesh elements for dimensionality, order,
+        inverted 3D elements, and physical-group tagging.
+        """
+        node_ids, _, _ = gmsh.model.mesh.getNodes()
+        elem_types, elem_tags, _ = gmsh.model.mesh.getElements()
+
+        orders: set[int] = set()
+        total_elements = 0
+        tet_tags: list[int] = []
+        for etype, tags in zip(elem_types, elem_tags):
+            _, dim, order, _, _, _ = gmsh.model.mesh.getElementProperties(int(etype))
+            orders.add(int(order))
+            n_t = len(tags)
+            total_elements += n_t
+            if dim == 3:
+                tet_tags.extend(int(t) for t in tags)
+
+        min_sicn: float | None = None
+        min_det_jac: float | None = None
+        inverted_tets = 0
+        if tet_tags:
+            sicn = gmsh.model.mesh.getElementQualities(tet_tags, "minSICN")
+            det_jac = gmsh.model.mesh.getElementQualities(tet_tags, "minDetJac")
+            min_sicn = float(min(sicn)) if len(sicn) else None
+            min_det_jac = float(min(det_jac)) if len(det_jac) else None
+            inverted_tets = int(sum(1 for d in det_jac if d <= 0.0))
+
+        physical_groups: dict[int, list[tuple[int, str]]] = {}
+        for dim, tag in gmsh.model.getPhysicalGroups():
+            name = gmsh.model.getPhysicalName(dim, tag)
+            physical_groups.setdefault(int(dim), []).append((int(tag), name))
+
+        valid = (
+            len(node_ids) > 0
+            and len(tet_tags) > 0
+            and inverted_tets == 0
+            and len(physical_groups) > 0
+        )
+        report = {
+            "valid": bool(valid),
+            "num_nodes": len(node_ids),
+            "num_elements": int(total_elements),
+            "num_tets": len(tet_tags),
+            "element_orders": sorted(orders),
+            "min_sicn": min_sicn,
+            "min_det_jac": min_det_jac,
+            "inverted_tets": int(inverted_tets),
+            "physical_groups": physical_groups,
+        }
+        if strict and not valid:
+            raise RuntimeError(f"Gmsh mesh topology validation failed: {report}")
+        return report
+
+    @staticmethod
+    def layer_types_from_design(design) -> dict[str, list[int]]:
+        """Derive ``{'metal': [...], 'dielectric': [...]}`` dynamically from
+        ``design.ls.ls_df`` when available, falling back to ``[1]`` and ``[3]``.
+        """
+        metal_layers: list[int] = []
+        dielectric_layers: list[int] = []
+        ls = getattr(design, "ls", None)
+        ls_df = getattr(ls, "ls_df", None) if ls is not None else None
+        if ls_df is not None and not ls_df.empty and "layer" in ls_df.columns:
+            dtype_col = (
+                ls_df["datatype"].astype(str).str.lower()
+                if "datatype" in ls_df.columns
+                else None
+            )
+            mat_col = (
+                ls_df["material"].astype(str).str.lower()
+                if "material" in ls_df.columns
+                else None
+            )
+            for idx, row in ls_df.iterrows():
+                try:
+                    layer_num = int(row["layer"])
+                except (TypeError, ValueError):
+                    continue
+                kind = dtype_col.loc[idx] if dtype_col is not None else ""
+                mat = mat_col.loc[idx] if mat_col is not None else ""
+                if (
+                    "metal" in kind
+                    or "pec" in kind
+                    or mat
+                    in {
+                        "pec",
+                        "niobium",
+                        "nb",
+                        "aluminum",
+                        "al",
+                        "tantalum",
+                        "ta",
+                        "tin",
+                    }
+                ):
+                    if layer_num not in metal_layers:
+                        metal_layers.append(layer_num)
+                elif (
+                    "dielectric" in kind
+                    or "substrate" in kind
+                    or mat
+                    in {
+                        "silicon",
+                        "sapphire",
+                        "si",
+                        "al2o3",
+                        "sio2",
+                    }
+                ):
+                    if layer_num not in dielectric_layers:
+                        dielectric_layers.append(layer_num)
+        return {
+            "metal": metal_layers or [1],
+            "dielectric": dielectric_layers or [3],
+        }
 
     def export_geo_unrolled(self, filepath: str):
         """Export the Gmsh geometry as geo_unrolled file.

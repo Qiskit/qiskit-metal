@@ -510,6 +510,29 @@ class QGeometryTables:
         # Give warning if length is to be fillet's and not long enough.
         self.check_lengths(geometry, kind, component_name, **other_options)
 
+        # Validate per-element GDSII datatype overrides (#982) without altering
+        # core ELEMENT_COLUMNS schema.
+        for dt_key in ("datatype", "gds_datatype"):
+            if dt_key in other_options:
+                dt_val = other_options[dt_key]
+                if dt_val is None or (isinstance(dt_val, float) and dt_val != dt_val):
+                    other_options.pop(dt_key)
+                else:
+                    if isinstance(dt_val, bool):
+                        raise ValueError(
+                            f"GDSII {dt_key} must be an integer in [0, 65535], got {dt_val!r}."
+                        )
+                    dt_int = int(dt_val)
+                    if isinstance(dt_val, float) and dt_val != dt_int:
+                        raise ValueError(
+                            f"GDSII {dt_key} must be an exact integer in [0, 65535], got {dt_val!r}."
+                        )
+                    if not (0 <= dt_int <= 65535):
+                        raise ValueError(
+                            f"GDSII {dt_key} must be in [0, 65535], got {dt_val!r}."
+                        )
+                    other_options[dt_key] = dt_int
+
         # Create options
         options = dict(
             component=component_name,

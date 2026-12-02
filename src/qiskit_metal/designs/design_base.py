@@ -1077,6 +1077,71 @@ class QDesign:
                 )
                 continue
 
+        # Discover third-party renderer plugins via importlib entry points cleanly
+        # without mutating config.renderers_to_load or crashing on broken plugins.
+        from qiskit_metal.toolbox_metal.plugins import discover_renderer_plugins
+
+        for plugin_key, (
+            module_path,
+            class_name,
+        ) in discover_renderer_plugins().items():
+            if plugin_key in self._renderers:
+                continue
+            try:
+                spec = importlib.util.find_spec(module_path)
+            except (ImportError, ValueError):
+                spec = None
+            if not spec:
+                self.logger.warning(
+                    "Renderer plugin=%s module=%s was not found.",
+                    plugin_key,
+                    module_path,
+                )
+                continue
+            try:
+                module = importlib.import_module(module_path)
+            except (ImportError, OSError) as exc:
+                self._skip_renderer(
+                    plugin_key,
+                    f"an optional dependency for {module_path} is not installed ({exc})",
+                )
+                continue
+            except Exception as exc:
+                self.logger.warning(
+                    "Renderer plugin=%s (%s) failed on import: %s",
+                    plugin_key,
+                    module_path,
+                    exc,
+                )
+                continue
+
+            class_renderer = getattr(module, class_name, None)
+            if class_renderer is None:
+                self.logger.warning(
+                    "Renderer plugin=%s class=%s was not found in %s.",
+                    plugin_key,
+                    class_name,
+                    module_path,
+                )
+                continue
+            try:
+                a_renderer = class_renderer(self, initiate=False)
+            except ImportError as exc:
+                self._skip_renderer(
+                    plugin_key, f"runtime dependency not installed ({exc})"
+                )
+                continue
+            except Exception as exc:
+                self.logger.warning(
+                    "Renderer plugin=%s (%s:%s) failed during startup: %s",
+                    plugin_key,
+                    module_path,
+                    class_name,
+                    exc,
+                )
+                continue
+            self._renderers[plugin_key] = a_renderer
+
         for _, a_render in self._renderers.items():
             a_render.add_table_data_to_QDesign(a_render.name)
 
