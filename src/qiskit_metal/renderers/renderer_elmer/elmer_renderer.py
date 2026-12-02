@@ -432,8 +432,36 @@ class QElmerRenderer(QRendererAnalysis):
         solvers = self._elmer_runner.load_solvers(solver_names=solver_names)
         self._elmer_runner.solver["capacitance"].update(cap_setup)
 
-        # Load materials
-        materials = self._elmer_runner.load_materials(setup["materials"])
+        # Load materials via solver-neutral material resolution (Stage 1 step 1.7)
+        from qiskit_metal.analyses.simulation.materials import resolve_material
+        from qiskit_metal.renderers.renderer_elmer.elmer_configs import (
+            material_to_elmer_dict,
+        )
+
+        mat_names = self._options.get("materials") or setup["materials"]
+        mat_overrides = setup.get("material_properties") or self._options.get(
+            "material_properties"
+        )
+        elmer_mat_dicts = {}
+        for mat_name in mat_names:
+            layer_row = None
+            ls = getattr(self.design, "ls", None)
+            ls_df = getattr(ls, "ls_df", None) if ls is not None else None
+            if ls_df is not None and not ls_df.empty and "material" in ls_df.columns:
+                matches = ls_df[
+                    ls_df["material"].astype(str).str.strip().str.strip("'\"")
+                    == mat_name
+                ]
+                if not matches.empty:
+                    layer_row = matches.iloc[0].to_dict()
+            resolved_mat = resolve_material(
+                mat_name, overrides=mat_overrides, layer_row=layer_row
+            )
+            elmer_mat_dicts[mat_name] = material_to_elmer_dict(resolved_mat)
+
+        materials = self._elmer_runner.load_materials(
+            mat_names, material_overrides=elmer_mat_dicts
+        )
 
         # Add equation
         eqn = self._elmer_runner.add_equation(equation_name, solvers=solvers)
@@ -472,8 +500,10 @@ class QElmerRenderer(QRendererAnalysis):
         Returns:
             list[list]: Information about the bodies in the design.
         """
+        mat_names = self._options.get("materials") or setup["materials"]
         bodies = []
-        for i, material in enumerate(setup["materials"]):
+        dielectric_names = [m for m in mat_names if m != "vacuum"]
+        for i, material in enumerate(mat_names):
             if material == "vacuum":
                 bodies += [
                     self._elmer_runner.add_body(
@@ -483,7 +513,7 @@ class QElmerRenderer(QRendererAnalysis):
                         materials[i],
                     )
                 ]
-            if material == "silicon":
+            else:
                 substrate_geoms = dict()
                 for layer, ph_geoms in self.gmsh.physical_groups.items():
                     if layer in ["global", "chips"]:
@@ -492,7 +522,11 @@ class QElmerRenderer(QRendererAnalysis):
                     sub = {
                         k: v
                         for k, v in ph_geoms.items()
-                        if ("dielectric" in k) and ("_sfs" not in k)
+                        if ("dielectric" in k)
+                        and ("_sfs" not in k)
+                        and (
+                            len(dielectric_names) == 1 or material.lower() in k.lower()
+                        )
                     }
                     substrate_geoms.update(sub)
 

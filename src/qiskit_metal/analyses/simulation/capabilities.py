@@ -287,6 +287,31 @@ BUILTIN: dict[str, Capabilities] = {
         direct_use="export_to_gds; tutorial 3.2",
         notes="Writes the layout; solves nothing.",
     ),
+    "skfem": Capabilities(
+        label="gmsh + scikit-fem",
+        studies=frozenset({"eigenmode", "electrostatic", "driven"}),
+        simulation_classes=True,
+        ports=frozenset({"lumped_line", "lumped_sheet"}),
+        junctions=frozenset({"inductor", "port", "open"}),
+        boundaries=frozenset(
+            {
+                "pec",
+                "pmc_wall",
+                "pmc_symmetry",
+                "pec_symmetry",
+                "open_electrostatic",
+            }
+        ),
+        outputs=frozenset(
+            {"frequencies", "junction_epr", "capacitance", "network", "fields"}
+        ),
+        geometry=frozenset({"ground_cutouts", "sheet_metal"}),
+        materials=frozenset({"options", "from_layer_stack"}),
+        element_orders=(1, 2),
+        adaptive_refinement=False,
+        parallel="threads",
+        requires=("quantum-metal[skfem] (gmsh, scikit-fem)",),
+    ),
 }
 """Capabilities of the renderers registered in ``config.renderers_to_load``."""
 

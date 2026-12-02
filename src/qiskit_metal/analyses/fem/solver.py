@@ -496,16 +496,32 @@ def _element_edges(mesh, t):
 
 
 class _Factor:
-    """Sparse LU of a symmetric matrix, with a fill-reducing ordering.
+    """Sparse LU of a symmetric matrix, with fill-reducing ordering or accelerator.
 
-    Uses METIS nested dissection when pymetis is installed (much less fill
-    on 3D meshes), else SuperLU's minimum degree on A + A^T.
+    Uses :class:`~qiskit_metal.analyses.fem.linear_solver.SparseFactorizer` when
+    a non-SciPy backend (e.g. ``"cudss"``, ``"cholmod"``, ``"petsc"``) is
+    selected, or preserves METIS nested dissection + SuperLU when ``pymetis``
+    is installed on CPU.
     """
 
-    def __init__(self, A):
-        A = A.tocsr()
+    def __init__(self, A, backend: str = "auto"):
+        from qiskit_metal.analyses.fem.linear_solver import select_linear_backend
+
+        chosen = select_linear_backend(backend)
         self.n = A.shape[0]
         self.perm = None
+        self._factorizer = None
+        self.backend_used = chosen
+
+        if chosen != "scipy":
+            from qiskit_metal.analyses.fem.linear_solver import SparseFactorizer
+
+            self._factorizer = SparseFactorizer(A, backend=chosen)
+            self.backend_used = self._factorizer.backend_used
+            self.nnz = self._factorizer.nnz
+            return
+
+        A = A.tocsr()
         try:
             import pymetis
 
@@ -539,6 +555,8 @@ class _Factor:
         self.nnz = self.lu.L.nnz + self.lu.U.nnz
 
     def solve(self, b):
+        if self._factorizer is not None:
+            return self._factorizer.solve(b)
         if self.perm is None:
             return self.lu.solve(b)
         x = np.empty_like(b)
@@ -618,16 +636,34 @@ class MaxwellFEM:
             of a quarter (or half) mesh, e.g. ('pmc', 'pmc') for LSM110.
     """
 
-    def __init__(self, pmesh: PackageMesh, cuts=("pmc", "pmc")):
+    def __init__(
+        self,
+        pmesh: PackageMesh,
+        cuts=("pmc", "pmc"),
+        *,
+        order: int = 1,
+        linear_backend: str = "auto",
+    ):
         from skfem import Basis, BilinearForm, ElementTetN0, MeshTet, asm
         from skfem.helpers import curl, dot
 
         start = time.time()
         self.pmesh = pmesh
         self.cuts = cuts
+        self.order = int(order)
+        self.linear_backend = linear_backend
         mesh = MeshTet(pmesh.p, pmesh.t)
         self.mesh = mesh
-        element = ElementTetN0()
+        if self.order == 1:
+            element = ElementTetN0()
+        elif self.order == 2:
+            from qiskit_metal.analyses.fem.elements import ElementTetN1SecondKind
+
+            element = ElementTetN1SecondKind()
+        else:
+            raise ValueError(
+                f"Unsupported MaxwellFEM element order {order!r}; expected 1 or 2."
+            )
         self.basis = Basis(mesh, element)
 
         @BilinearForm
@@ -645,7 +681,7 @@ class MaxwellFEM:
             M = M + pmesh.package.eps_r * asm(mass, Basis(mesh, element, elements=si))
         self.M = M.tocsr()
 
-        # perfect-conductor edges: package walls, pec cut faces, paddles
+        # perfect-conductor DOFs: package walls, pec cut faces, paddles
         x0, x1, y0, y1 = pmesh.bounds
         pkg = pmesh.package
         bf = mesh.boundary_facets()
@@ -658,19 +694,27 @@ class MaxwellFEM:
         pec_facets = [bf[~keep_open]]
         for tris in pmesh.metal_tris.values():
             pec_facets.append(_facet_index(mesh, tris))
-        pec_edges = np.unique(mesh.f2e[:, np.concatenate(pec_facets)])
-        self.free = np.setdiff1d(np.arange(self.basis.N), pec_edges)
+        all_pec_facets = np.unique(np.concatenate(pec_facets))
+        if self.order == 1:
+            pec_dofs = np.unique(mesh.f2e[:, all_pec_facets])
+        else:
+            pec_dofs = self.basis.get_dofs(facets=all_pec_facets).flatten()
+        self.free = np.setdiff1d(np.arange(self.basis.N), pec_dofs)
         self._to_free = -np.ones(self.basis.N, dtype=np.int64)
         self._to_free[self.free] = np.arange(len(self.free))
         self.Kf = self.K[self.free][:, self.free].tocsc()
         self.Mf = self.M[self.free][:, self.free].tocsc()
 
-        # port vectors: V_p = c_p . u
+        # port vectors: V_p = c_p . u; for order>=2 line integrals use Whitney edge_dofs[0]
         self.ports = {}
         for name, segs in pmesh.junction_segs.items():
-            self.ports[name] = _edge_chain(mesh, segs)
+            edges, signs = _edge_chain(mesh, segs)
+            dofs = edges if self.order == 1 else self.basis.dofs.edge_dofs[0, edges]
+            self.ports[name] = (dofs, signs)
         if pmesh.probe_segs is not None:
-            self.ports["probe"] = _edge_chain(mesh, pmesh.probe_segs)
+            edges, signs = _edge_chain(mesh, pmesh.probe_segs)
+            dofs = edges if self.order == 1 else self.basis.dofs.edge_dofs[0, edges]
+            self.ports["probe"] = (dofs, signs)
         self._factors = {}
         self.assembly_time = time.time() - start
 
@@ -706,7 +750,9 @@ class MaxwellFEM:
             for name, L in (inductors or {}).items():
                 c = sp.csc_matrix(self.port_vector(name)).T
                 A = A + self.alpha(L) * (c @ c.T)
-            self._factors = {key: _Factor(A)}  # keep one factorization in memory
+            self._factors = {
+                key: _Factor(A, backend=self.linear_backend)
+            }  # keep one factorization in memory
         return self._factors[key]
 
     def energy(self, u):
@@ -721,16 +767,14 @@ class MaxwellFEM:
         return float(signs @ u[edges])
 
     def field(self, u, points):
-        """E (V/m) at points (3, n) given in mm.
-
-        E = sum over the element's edges of u_e w_e, with the Whitney function
-        w_ab = lambda_a grad lambda_b - lambda_b grad lambda_a for the edge
-        from its lower-numbered node a to its higher-numbered node b.
-        """
+        """E (V/m) at points (3, n) given in mm."""
+        pts = np.asarray(points, dtype=float)
+        if self.order != 1:
+            return 1e3 * self.basis.interpolator(u)(pts)
         if not hasattr(self, "_locator"):
             self._locator = _Locator(self.pmesh.p, self.pmesh.t)
             self._t2e = _element_edges(self.mesh, self.pmesh.t)
-        elems, lam = self._locator.locate(points)
+        elems, lam = self._locator.locate(pts)
         grad = self._locator.gradients(elems)  # (n, 4, 3)
         t = self.pmesh.t[:, elems]
         E = np.zeros((len(elems), 3))
@@ -739,6 +783,31 @@ class MaxwellFEM:
             w = lam[a][:, None] * grad[:, b] - lam[b][:, None] * grad[:, a]
             E += (s * w) * u[self._t2e[elems, k]][:, None]
         return 1e3 * E.T
+
+    def junction_epr(self, modes, inductors: dict):
+        """Compute signed inductive energy participation ``p_mj`` for ``modes``.
+
+        Args:
+            modes: Sequence of :class:`Mode` objects normalized to 1 J total energy.
+            inductors: Mapping of junction port name -> inductance ``L`` in Henries.
+
+        Returns:
+            JunctionEPR: signed ``(n_modes, n_junctions)`` participation array.
+        """
+        from qiskit_metal.analyses.simulation.results import JunctionEPR
+
+        junc_names = [name for name in inductors if name in self.ports]
+        L_arr = np.asarray([float(inductors[name]) for name in junc_names], dtype=float)
+        p = np.zeros((len(modes), len(junc_names)), dtype=float)
+        for m_idx, mode in enumerate(modes):
+            omega = 2.0 * np.pi * float(mode.f)
+            u_tot = self.energy(mode.u)
+            for j_idx, name in enumerate(junc_names):
+                v = mode.voltage(name)
+                u_ind = self.pmesh.n_sym * 0.5 * (v**2) / ((omega**2) * L_arr[j_idx])
+                sgn = 1.0 if v >= 0.0 else -1.0
+                p[m_idx, j_idx] = sgn * (u_ind / u_tot)
+        return JunctionEPR(p=p, junctions=junc_names, L=L_arr)
 
     def _full(self, x):
         u = np.zeros(self.basis.N)
@@ -934,6 +1003,92 @@ class PortROM:
         H = np.einsum("kp,fk,kq->fpq", B, 1.0 / (lam[None, :] - k2[:, None]), B)
         return 1j * (2 * np.pi * f * MU0 * 1e-3)[:, None, None] * H
 
+    def eigenmode_grad(self, inductors: dict, fmin=0.0, fmax=np.inf):
+        """Exact Hellmann-Feynman sensitivities ``df_m / dL_j`` (Hz / H).
+
+        Args:
+            inductors: Mapping of port name -> inductance ``L`` in Henries.
+            fmin: Lower frequency filter (Hz).
+            fmax: Upper frequency filter (Hz).
+
+        Returns:
+            tuple: ``(freqs_hz, df_dL, port_names)`` where ``df_dL`` has
+            shape ``(n_modes, len(port_names))``.
+        """
+        names = list(inductors.keys())
+        A = self._stiffness(inductors)
+        vals, Y = la.eigh(A, self.M)
+        f = np.sqrt(np.clip(vals, 0.0, None)) * C0_MM / (2.0 * np.pi)
+        sel = (f > fmin) & (f < fmax)
+        lam_s = vals[sel]
+        f_s = f[sel]
+        Y_s = Y[:, sel]
+        df_dL = np.zeros((len(f_s), len(names)), dtype=float)
+        for j, name in enumerate(names):
+            L = float(inductors[name])
+            c = self.C[:, self._index(name)]
+            proj = Y_s.T @ c  # y^T c
+            # A(L) = K + sum (MU0 * 1e-3 / L_j) c c^T => d(lambda)/dL_j = -(MU0 * 1e-3 / L_j^2) (c^T y)^2
+            dlam = -(MU0 * 1e-3 / (L**2)) * (proj**2)
+            # f = c0 / (2 pi) sqrt(lam) => df/dlam = f / (2 lam)
+            df_dL[:, j] = (f_s / (2.0 * np.where(lam_s > 0, lam_s, 1.0))) * dlam
+        return f_s, df_dL, names
+
+    def to_bbq(
+        self,
+        freqs,
+        ljs_h,
+        *,
+        ports=None,
+        shunt_inductors=None,
+        cos_trunc: int = 8,
+        fock_trunc: int | tuple[int, ...] = 8,
+        use_full_cos: bool = False,
+        solver: str = "dvr",
+        method: str = "aaa",
+        return_modes: bool = False,
+        show_fit: bool = False,
+    ):
+        """Quantize the multi-port ROM impedance response using black-box quantization.
+
+        Delegates lazily to :func:`pyEPR.calcs.immittance.immittance_quantization`.
+        """
+        try:
+            from pyEPR.calcs.immittance import immittance_quantization
+        except ImportError as exc:
+            raise ImportError(
+                "PortROM.to_bbq() requires pyEPR with immittance quantization. "
+                "Install with: pip install 'quantum-metal[epr]'"
+            ) from exc
+
+        if isinstance(ljs_h, dict):
+            port_names = list(ports or ljs_h.keys())
+            ljs_arr = np.asarray([float(ljs_h[p]) for p in port_names], dtype=float)
+        else:
+            ljs_arr = np.asarray(ljs_h, dtype=float)
+            port_names = list(ports or self.ports[: len(ljs_arr)])
+
+        # immittance_quantization expects Z(f) to include linearized junction
+        # reactances (shunted across each junction port so Im(Y) crosses zero).
+        all_inductors = dict(shunt_inductors or {})
+        for pname, lj_val in zip(port_names, ljs_arr):
+            all_inductors.setdefault(pname, float(lj_val))
+
+        freqs_hz = np.atleast_1d(np.asarray(freqs, dtype=float))
+        zmat = self.impedance(freqs_hz, inductors=all_inductors, ports=port_names)
+        return immittance_quantization(
+            freqs_hz,
+            zmat,
+            ljs_arr,
+            method=method,
+            cos_trunc=cos_trunc,
+            fock_trunc=fock_trunc,
+            use_full_cos=use_full_cos,
+            solver=solver,
+            return_modes=return_modes,
+            show_fit=show_fit,
+        )
+
 
 # ---------------------------------------------------------------------------
 # 8. Electrostatics: capacitance matrix and dipole moment
@@ -951,11 +1106,13 @@ class Electrostatics:
     complement of K onto the paddle unknowns.
     """
 
-    def __init__(self, pmesh: PackageMesh, order=2):
+    def __init__(self, pmesh: PackageMesh, order=2, *, linear_backend: str = "auto"):
         from skfem import Basis, BilinearForm, ElementTetP1, ElementTetP2, MeshTet, asm
         from skfem.helpers import dot, grad
 
         start = time.time()
+        self.order = int(order)
+        self.linear_backend = linear_backend
         mesh = MeshTet(pmesh.p, pmesh.t)
         element = ElementTetP2() if order == 2 else ElementTetP1()
         basis = Basis(mesh, element)
@@ -1005,7 +1162,7 @@ class Electrostatics:
         Kii = K[interior][:, interior]
         Kim = (K[interior] @ P).toarray()
         Kmm = (P.T @ K @ P).toarray()
-        lu = _Factor(Kii)
+        lu = _Factor(Kii, backend=linear_backend)
         X = lu.solve(Kim)  # interior response to 1 V on each paddle
         self.C = Kmm - Kim.T @ X
         self.C = (self.C + self.C.T) / 2

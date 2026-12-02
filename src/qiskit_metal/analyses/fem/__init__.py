@@ -32,18 +32,35 @@ from qiskit_metal.analyses.fem.solver import (
     plot_package_3d,
     unfold_quarter,
 )
+from qiskit_metal.analyses.fem.linear_solver import (
+    SparseFactorizer,
+    available_linear_backends,
+    select_linear_backend,
+)
 
 __all__ = [
     "Electrostatics",
+    "ElementTetN1SecondKind",
     "MaxwellFEM",
     "Mode",
     "Package",
     "PackageMesh",
     "PortROM",
+    "SparseFactorizer",
+    "available_linear_backends",
     "emf_coupling",
     "mesh_package",
     "mirror_signs",
     "package_from_design",
     "plot_package_3d",
+    "select_linear_backend",
     "unfold_quarter",
 ]
+
+
+def __getattr__(name: str):
+    if name == "ElementTetN1SecondKind":
+        from qiskit_metal.analyses.fem.elements import ElementTetN1SecondKind
+
+        return ElementTetN1SecondKind
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
