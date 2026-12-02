@@ -53,9 +53,18 @@ from qiskit_metal.analyses.sweep_and_optimize import (
 )
 from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
 
-_HAS_PYEPR = importlib.util.find_spec("pyEPR") is not None
-_HAS_H5PY = importlib.util.find_spec("h5py") is not None
-_HAS_JAX = importlib.util.find_spec("jax") is not None
+
+def _has_spec(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+_HAS_PYEPR = _has_spec("pyEPR")
+_HAS_PYEPR_JAX = _has_spec("pyEPR.solvers.jax_solver")
+_HAS_H5PY = _has_spec("h5py")
+_HAS_JAX = _has_spec("jax")
 
 
 class TestSurrogateAndAnalyticTransmonBackend(unittest.TestCase):
@@ -219,7 +228,7 @@ class TestDifferentiableCodesign(unittest.TestCase):
         np.testing.assert_allclose(jacs["f_0_GHz"], fd_f0, rtol=1e-6, atol=1e-9)
         np.testing.assert_allclose(jacs["phi_zpf"], fd_pz, rtol=1e-6, atol=1e-9)
 
-    @unittest.skipUnless(_HAS_PYEPR, "pyEPR with JAX solver required")
+    @unittest.skipUnless(_HAS_PYEPR_JAX, "pyEPR.solvers.jax_solver required")
     def test_closed_loop_inverse_design_via_pyepr_hellmann_feynman(self):
         design = designs.DesignPlanar({}, overwrite_enabled=True)
         q1 = TransmonPocket(design, "Q1")
