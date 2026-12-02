@@ -19,6 +19,183 @@ from qiskit_metal import Dict
 
 # TODO: eliminate every reference to "renderer" in this file
 #  then change inheritance from QSimulation to QAnalysis
+def _build_quantum_analysis_from_arrays(
+    epr,
+    *,
+    freqs_GHz,
+    Ljs_H,
+    p_signed,
+    Qs=None,
+    Cjs_F=None,
+    p_cap=None,
+    junction_names=None,
+    mode_names=None,
+    variables=None,
+    variation: str = "0",
+    do_print_info: bool = False,
+):
+    """Build ``pyEPR.QuantumAnalysis`` from arrays, with fallback for pyEPR 1.0.x."""
+    if hasattr(epr.QuantumAnalysis, "from_arrays"):
+        return epr.QuantumAnalysis.from_arrays(
+            freqs_GHz=freqs_GHz,
+            Ljs_H=Ljs_H,
+            p_signed=p_signed,
+            Qs=Qs,
+            Cjs_F=Cjs_F,
+            p_cap=p_cap,
+            junction_names=junction_names,
+            mode_names=mode_names,
+            variables=variables,
+            variation=variation,
+            do_print_info=do_print_info,
+        )
+
+    from collections import OrderedDict
+    import os
+    import pickle
+    import tempfile
+
+    import numpy as np
+    import pandas as pd
+
+    freqs_arr = np.asarray(freqs_GHz, dtype=np.float64).ravel()
+    l_arr = np.atleast_1d(np.asarray(Ljs_H, dtype=np.float64)).ravel()
+    n_modes = int(freqs_arr.size)
+    n_juncs = int(l_arr.size)
+    jnames = (
+        [str(x) for x in junction_names]
+        if junction_names is not None and len(junction_names) == n_juncs
+        else [f"jj_{j}" for j in range(n_juncs)]
+    )
+    p_arr = np.asarray(p_signed, dtype=np.float64)
+    if p_arr.ndim == 1 and n_juncs == 1 and p_arr.size == n_modes:
+        p_arr = p_arr.reshape(n_modes, 1)
+    pm_abs = np.abs(p_arr)
+    sm_arr = np.where(p_arr < 0.0, -1, 1).astype(np.int64)
+
+    q_arr = (
+        np.full(n_modes, np.inf, dtype=np.float64)
+        if Qs is None
+        else np.asarray(Qs, dtype=np.float64).ravel()
+    )
+    c_arr = (
+        np.zeros(n_juncs, dtype=np.float64)
+        if Cjs_F is None
+        else np.broadcast_to(np.asarray(Cjs_F, dtype=np.float64), (n_juncs,)).copy()
+    )
+    pcap_abs = (
+        np.zeros((n_modes, n_juncs), dtype=np.float64)
+        if p_cap is None
+        else np.abs(np.asarray(p_cap, dtype=np.float64).reshape(n_modes, n_juncs))
+    )
+
+    Om, Pm, Pm_cap, Sm, Qm_coup, SOL, I_peak, V_peak, energies = (
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+        OrderedDict(),
+    )
+    for m in range(n_modes):
+        omega = 2.0 * np.pi * float(freqs_arr[m]) * 1e9
+        Om[m] = pd.Series({"freq_GHz": float(freqs_arr[m])}, dtype="float64")
+        Pm[m] = pd.Series(
+            {jn: float(pm_abs[m, j]) for j, jn in enumerate(jnames)}, dtype="float64"
+        )
+        Pm_cap[m] = pd.Series(
+            {jn: float(pcap_abs[m, j]) for j, jn in enumerate(jnames)}, dtype="float64"
+        )
+        Sm[m] = pd.Series(
+            {f"s_{jn}": int(sm_arr[m, j]) for j, jn in enumerate(jnames)}, dtype="int64"
+        )
+        i_row, v_row, qc_row = OrderedDict(), OrderedDict(), OrderedDict()
+        for j, jn in enumerate(jnames):
+            sgn = float(sm_arr[m, j])
+            i_mag = (
+                float(np.sqrt(2.0 * pm_abs[m, j] / l_arr[j])) if l_arr[j] > 0 else 0.0
+            )
+            i_row[jn] = sgn * i_mag
+            v_row[jn] = sgn * omega * l_arr[j] * i_mag
+            qc_row[f"Q_coupling_{jn}"] = float(q_arr[m])
+        I_peak[m] = pd.Series(i_row, dtype="float64")
+        V_peak[m] = pd.Series(v_row, dtype="float64")
+        Qm_coup[m] = pd.Series(qc_row, dtype="float64")
+        u_h = float(max(1.0 - float(np.sum(pm_abs[m])), 0.0))
+        u_e = float(max(1.0 - float(np.sum(pcap_abs[m])), 0.0))
+        energies[m] = {
+            "U_E": u_e,
+            "U_H": u_h,
+            "U_tot_cap": 1.0,
+            "U_tot_ind": 1.0,
+            "U_norm": 1.0,
+        }
+        SOL[m] = pd.Series({"U_H": u_h, "U_E": u_e}, dtype="float64")
+
+    vars_spec = variables or {}
+    hfss_vars = pd.Series(
+        {
+            (str(k) if str(k).startswith("_") else f"_{k}"): v
+            for k, v in vars_spec.items()
+        },
+        dtype="object",
+    )
+    var_res = {
+        "Pm": pd.DataFrame(Pm).transpose(),
+        "Pm_cap": pd.DataFrame(Pm_cap).transpose(),
+        "Sm": pd.DataFrame(Sm).transpose(),
+        "Om": pd.DataFrame(Om),
+        "sols": pd.DataFrame(SOL).transpose(),
+        "Qm_coupling": pd.DataFrame(Qm_coup).transpose(),
+        "Ljs": pd.Series(
+            {jn: float(l_arr[j]) for j, jn in enumerate(jnames)}, dtype="float64"
+        ),
+        "Cjs": pd.Series(
+            {jn: float(c_arr[j]) for j, jn in enumerate(jnames)}, dtype="float64"
+        ),
+        "Qs": pd.Series({m: float(q_arr[m]) for m in range(n_modes)}, dtype="float64"),
+        "freqs_hfss_GHz": pd.Series(
+            {m: float(freqs_arr[m]) for m in range(n_modes)}, dtype="float64"
+        ),
+        "hfss_variables": hfss_vars,
+        "modes": list(range(n_modes)),
+        "I_peak": pd.Series(I_peak),
+        "V_peak": pd.Series(V_peak),
+        "ansys_energies": energies,
+        "mesh": None,
+        "convergence": None,
+        "convergence_f_pass": None,
+    }
+    pinfo = {
+        "project_name": "pyepr_arrays",
+        "design_name": "pyepr_design",
+        "junctions": {
+            jn: {"Lj_henries": float(l_arr[j]), "Cj_farads": float(c_arr[j])}
+            for j, jn in enumerate(jnames)
+        },
+        "ports": {},
+        "mode_names": list(mode_names) if mode_names is not None else None,
+        "options": {"method_calc_P_mj": "from_arrays"},
+    }
+    payload = {"project_info": pinfo, "results": {str(variation): var_res}}
+    fd, tmp_path = tempfile.mkstemp(prefix="qm_epr_arrays_", suffix=".npz")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            pickle.dump(payload, handle)
+        qa = epr.QuantumAnalysis(tmp_path, do_print_info=do_print_info)
+        if hasattr(qa, "results"):
+            qa.results.data_dir = None
+        return qa
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 class EPRanalysis(QAnalysis):
     """From an input eigenmode dataset, apply the Energy Participation Ratio analysis method.
 
@@ -288,7 +465,8 @@ class EPRanalysis(QAnalysis):
                 fock_trunc, solver=solver_name, n_modes=len(freqs_arr)
             )
 
-        qa = epr.QuantumAnalysis.from_arrays(
+        qa = _build_quantum_analysis_from_arrays(
+            epr,
             freqs_GHz=freqs_arr,
             Ljs_H=Ljs_H,
             p_signed=p_signed,
@@ -307,19 +485,26 @@ class EPRanalysis(QAnalysis):
             return qa.results
 
         supported = set(inspect.signature(qa.analyze_variation).parameters)
-        call_kwargs = {
+        eff_fock = fock_trunc
+        if (
+            eff_fock is not None
+            and "solver" not in supported
+            and isinstance(eff_fock, (tuple, list))
+        ):
+            eff_fock = int(max(eff_fock))
+
+        raw_kwargs = {
             "cos_trunc": cos_trunc,
-            "fock_trunc": fock_trunc,
+            "fock_trunc": eff_fock,
             "use_full_cos": use_full,
             "solver": solver_name,
             "non_linear_potential": pot,
             "print_result": bool(print_result),
         }
-        if assignment is not None and "assignment" in supported:
-            call_kwargs["assignment"] = assignment
-        for k, v in kwargs.items():
-            if k in supported:
-                call_kwargs[k] = v
+        if assignment is not None:
+            raw_kwargs["assignment"] = assignment
+        raw_kwargs.update(kwargs)
+        call_kwargs = {k: v for k, v in raw_kwargs.items() if k in supported}
 
         res = qa.analyze_all_variations(**call_kwargs)
         self.results = res

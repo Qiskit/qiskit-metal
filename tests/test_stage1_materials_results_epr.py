@@ -57,10 +57,21 @@ from qiskit_metal.analyses.simulation.problem import (
 )
 from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
 
-_HAS_PYEPR = importlib.util.find_spec("pyEPR") is not None
-_HAS_QUTIP = importlib.util.find_spec("qutip") is not None
-_HAS_H5PY = importlib.util.find_spec("h5py") is not None
-_HAS_GMSH = importlib.util.find_spec("gmsh") is not None
+
+def _has_spec(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+_HAS_PYEPR = _has_spec("pyEPR")
+_HAS_PYEPR_HDF5 = _has_spec("pyEPR.io_hdf5")
+_HAS_PYEPR_OPEN_SYSTEM = _has_spec("pyEPR.calcs.open_system")
+_HAS_PYEPR_IMMITTANCE = _has_spec("pyEPR.calcs.immittance")
+_HAS_QUTIP = _has_spec("qutip")
+_HAS_H5PY = _has_spec("h5py")
+_HAS_GMSH = _has_spec("gmsh")
 
 
 class _FakeLCBackend:
@@ -386,18 +397,18 @@ class TestNeutralSimulationAndEPR(unittest.TestCase):
         self.assertIn("0", res2)
         self.assertIsNotNone(res2["0"]["f_ND"])
 
-        if _HAS_H5PY:
+        if _HAS_H5PY and _HAS_PYEPR_HDF5:
             with tempfile.TemporaryDirectory() as tmp:
                 h5_path = os.path.join(tmp, "epr_out.h5")
                 out_path = epr.save_hdf5(h5_path)
                 self.assertTrue(os.path.exists(out_path))
 
-        if _HAS_QUTIP:
+        if _HAS_QUTIP and _HAS_PYEPR_OPEN_SYSTEM:
             osys = epr.to_open_system(variation="0", fock_trunc=4)
             self.assertIn("H_hz", osys)
             self.assertIn("c_ops", osys)
 
-    @unittest.skipUnless(_HAS_PYEPR, "pyEPR not installed")
+    @unittest.skipUnless(_HAS_PYEPR_IMMITTANCE, "pyEPR.calcs.immittance not installed")
     def test_driven_to_bbq_quantization(self):
         sim = ScatteringImpedanceSim(self.design, "fake_lc")
         sim.run_sim()
