@@ -50,6 +50,10 @@ renderers_to_load = Dict(
         path_name="qiskit_metal.renderers.renderer_ansys_pyaedt.hfss_renderer_aedt",
         class_name="QHFSSPyaedt",
     ),
+    skfem=Dict(
+        path_name="qiskit_metal.renderers.renderer_skfem.skfem_renderer",
+        class_name="QSkfemRenderer",
+    ),
 )
 """
 Define the renderes to load. Just provide the module names here.
