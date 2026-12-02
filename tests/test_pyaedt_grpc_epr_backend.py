@@ -210,7 +210,7 @@ class TestPyAEDTEigenmodeAndDrivenBackend(unittest.TestCase):
         with (
             patch("pyEPR.ProjectInfo") as mock_pinfo_cls,
             patch(
-                "pyEPR.PyaedtDistributedAnalysis", return_value=fake_da
+                "pyEPR.PyaedtDistributedAnalysis", return_value=fake_da, create=True
             ) as mock_da_cls,
         ):
             mock_pinfo_cls.return_value = SimpleNamespace(junctions={}, dissipative={})
@@ -233,7 +233,7 @@ class TestPyAEDTEigenmodeAndDrivenBackend(unittest.TestCase):
                 "pyEPR.ProjectInfo",
                 return_value=SimpleNamespace(junctions={}, dissipative={}),
             ),
-            patch("pyEPR.PyaedtDistributedAnalysis", return_value=fake_da),
+            patch("pyEPR.PyaedtDistributedAnalysis", return_value=fake_da, create=True),
         ):
             eig_res = eig.solve(EigenmodeStudy(n_modes=1))
         self.assertIsInstance(eig_res, EigenmodeResult)

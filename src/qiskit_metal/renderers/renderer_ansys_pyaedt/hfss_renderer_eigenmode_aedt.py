@@ -443,10 +443,15 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
             if data_filename is not None and hasattr(da, "to_quantum_analysis"):
                 qa = da.to_quantum_analysis(do_print_info=print_result)
             else:
+                from qiskit_metal.analyses.quantization.energy_participation_ratio import (
+                    _build_quantum_analysis_from_arrays,
+                )
+
                 p_signed = np.asarray(da.PJ, dtype=float) * np.asarray(
                     da.SJ, dtype=float
                 )
-                qa = epr.QuantumAnalysis.from_arrays(
+                qa = _build_quantum_analysis_from_arrays(
+                    epr,
                     freqs_GHz=np.asarray(da.freqs_GHz, dtype=float),
                     Ljs_H=np.asarray(da.Ljs, dtype=float),
                     p_signed=p_signed,
