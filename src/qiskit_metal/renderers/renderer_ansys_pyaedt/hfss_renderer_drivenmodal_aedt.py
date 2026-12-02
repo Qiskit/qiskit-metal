@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any, Union
+
+import numpy as np
+import pandas as pd
+
+from qiskit_metal import Dict
+from qiskit_metal.analyses.simulation.capabilities import Capabilities
 from qiskit_metal.renderers.renderer_ansys_pyaedt.hfss_renderer_aedt import QHFSSPyaedt
 from qiskit_metal.toolbox_metal.parsing import parse_entry
-from qiskit_metal import Dict
-from typing import Union
-from collections import OrderedDict
-import pandas as pd
+
+if TYPE_CHECKING:
+    from qiskit_metal.analyses.simulation.problem import DrivenStudy, SimulationProblem
 
 # pyaedt is an opt-in dep; the friendly error comes via QPyaedt.__init__
 # (inherited through QHFSSPyaedt). Lazy module-level handles let this
@@ -19,12 +26,27 @@ except ImportError:  # pragma: no cover — exercised on lite installs
 
 
 class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
-    """Subclass of pyaedt HFSS renderer for methods unique to driven-modal solutions within HFSS.
+    """Subclass of pyaedt HFSS renderer for driven-modal simulations via gRPC.
     QPyaedt Default Options:
 
     """
 
     name = "aedt_hfss_drivenmodal"
+
+    capabilities = Capabilities(
+        label="Ansys HFSS DrivenModal (pyaedt)",
+        studies=frozenset({"driven"}),
+        simulation_classes=True,
+        ports=frozenset({"lumped_sheet"}),
+        junctions=frozenset({"port", "open"}),
+        boundaries=frozenset({"pec"}),
+        outputs=frozenset({"network"}),
+        geometry=frozenset({"ground_cutouts", "thick_metal", "multi_layer"}),
+        materials=frozenset({"from_layer_stack"}),
+        adaptive_refinement=True,
+        parallel="threads",
+        requires=("quantum-metal[ansys] (pyaedt)", "Ansys AEDT"),
+    )
 
     default_setup = Dict(
         name="QHFSSDrivenmodalPyaedt_setup",
@@ -684,5 +706,151 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
                 name=poly_port.name,
             )
 
-    def add_mesh(self):
-        pass
+    def add_mesh(
+        self,
+        mesh_name: str = "mesh_port",
+        max_length: str | float | None = None,
+        objects: list[str] | None = None,
+    ):
+        """Assign local maximum element length mesh refinement in AEDT via pyaedt."""
+        app = getattr(self, "current_app", None)
+        mesh_api = getattr(app, "mesh", None) if app is not None else None
+        if mesh_api is None or not hasattr(mesh_api, "assign_length_mesh"):
+            return None
+
+        targets = list(objects) if objects is not None else []
+        if not targets and getattr(self, "assign_mesh", None):
+            targets = list(self.assign_mesh)
+        if not targets and getattr(self, "port_list_dict", None):
+            targets = [f"Port_{cname}_{pname}" for cname, pname in self.port_list_dict]
+        if not targets:
+            return None
+
+        length_val = (
+            max_length
+            if max_length is not None
+            else self._options.get("max_mesh_length_jj", "7um")
+        )
+        return mesh_api.assign_length_mesh(
+            targets, maximum_length=length_val, name=mesh_name
+        )
+
+    def prepare(self, problem: "SimulationProblem") -> None:
+        """Render ``problem`` into HFSS driven-modal via pyaedt gRPC."""
+        from qiskit_metal.analyses.simulation.materials import resolve_design_materials
+
+        self._problem = problem
+        self._resolved_materials = resolve_design_materials(
+            problem.design,
+            overrides=getattr(problem, "materials", None),
+        )
+        open_pins = [
+            (o.pin.component, o.pin.pin) for o in (problem.open_terminations or ())
+        ]
+        port_list = [
+            (p.pin.component, p.pin.pin, float(p.impedance_ohm))
+            for p in (problem.ports or ())
+            if getattr(p, "pin", None) is not None
+        ]
+        jj_to_port = [
+            (jref.component, jref.element, float(jspec.impedance_ohm or 50.0))
+            for jref, jspec in (problem.junctions or {}).items()
+            if jspec.mode == "port"
+        ]
+        ignored_jjs = [
+            (jref.component, jref.element)
+            for jref, jspec in (problem.junctions or {}).items()
+            if jspec.mode == "open"
+        ]
+        self.render_design(
+            selection=list(problem.components or []) or None,
+            open_pins=open_pins or None,
+            port_list=port_list or None,
+            jj_to_port=jj_to_port or None,
+            ignored_jjs=ignored_jjs or None,
+            box_plus_buffer=bool(getattr(problem, "box_plus_buffer", True)),
+        )
+
+    def solve(self, study: "DrivenStudy") -> Any:
+        """Run driven-modal sweep and return Stage-1 ``Network``."""
+        from qiskit_metal.analyses.simulation.materials import materials_provenance
+        from qiskit_metal.analyses.simulation.problem import DrivenStudy
+        from qiskit_metal.analyses.simulation.results import Network, Provenance
+
+        if not isinstance(study, DrivenStudy):
+            raise TypeError(
+                f"QHFSSDrivenmodalPyaedt expects DrivenStudy, got {type(study).__name__}."
+            )
+
+        setup_name = str(getattr(study, "name", None) or self.default_setup.name)
+        sweep = getattr(study, "sweep", None)
+        fmin = float(getattr(sweep, "start_ghz", 2.0) or 2.0)
+        fmax = float(getattr(sweep, "stop_ghz", 8.0) or 8.0)
+        setup_obj = self.add_hfss_dm_setup(
+            name=setup_name,
+            SolveType="Single",
+            Frequency=0.5 * (fmin + fmax),
+            BroadbandLowFreq=fmin,
+            BroadbandHighFreq=fmax,
+        )
+        actual_setup = getattr(setup_obj, "name", None) or setup_name
+        sweep_name = f"{actual_setup}_sweep"
+        self.add_sweep(
+            setup_name=actual_setup,
+            name=sweep_name,
+            start_ghz=fmin,
+            stop_ghz=fmax,
+            count=int(getattr(sweep, "count", 41) or 41),
+        )
+        self.analyze_setup(actual_setup, sweep_name)
+        sol = self.get_ansys_solution_data(
+            sweep_name=f"{actual_setup} : {sweep_name}",
+            expressions="S",
+            output_type=2,
+        )
+        real_df = (sol or {}).get("real")
+        imag_df = (sol or {}).get("imag")
+        if real_df is None:
+            raise RuntimeError("HFSS DrivenModal returned empty solution data.")
+
+        freqs = np.asarray(real_df.index, dtype=float)
+        port_names = [
+            f"Port_{c}_{p}" for c, p in sorted((self.port_list_dict or {}).keys())
+        ] or [f"P{k + 1}" for k in range(max(1, round(np.sqrt(real_df.shape[1]))))]
+        n_p = len(port_names)
+        s_mat = np.zeros((len(freqs), n_p, n_p), dtype=np.complex128)
+        for i in range(n_p):
+            for j in range(n_p):
+                col = f"S({port_names[i]},{port_names[j]})"
+                if col in real_df.columns:
+                    re_v = real_df[col].to_numpy(dtype=float)
+                    im_v = (
+                        imag_df[col].to_numpy(dtype=float)
+                        if imag_df is not None and col in imag_df.columns
+                        else np.zeros_like(re_v)
+                    )
+                    s_mat[:, i, j] = re_v + 1j * im_v
+
+        z0 = np.array(
+            [
+                float(self.port_list_dict.get(k, 50.0))
+                for k in sorted(self.port_list_dict or {})
+            ]
+            or [50.0] * n_p,
+            dtype=float,
+        )
+        prov = Provenance(
+            backend=self.name,
+            element_order=getattr(study, "order", None) or 1,
+            converged=True,
+            materials=materials_provenance(
+                getattr(self, "_resolved_materials", {}) or {}
+            ),
+        )
+        return Network(
+            freq_ghz=freqs,
+            ports=port_names,
+            z0=z0,
+            S=s_mat,
+            provenance=prov,
+        )
