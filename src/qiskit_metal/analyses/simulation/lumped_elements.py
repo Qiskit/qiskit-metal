@@ -138,6 +138,50 @@ class LumpedElementsSim(QSimulation):
         # wipe data from the previous run (if any)
         self.clear_data()
 
+        if self._is_solver_backend():
+            from qiskit_metal.analyses.simulation.problem import (
+                SimulationProblem,
+                study_from_setup,
+            )
+            from qiskit_metal.toolbox_metal.parsing import UREG
+
+            problem = SimulationProblem.from_run_args(
+                self.design,
+                components=components,
+                open_terminations=open_terminations,
+                box_plus_buffer=box_plus_buffer,
+            )
+            study = study_from_setup("capacitive", self.setup, self.default_setup)
+            res, _ = self._run_neutral(
+                problem=problem,
+                study=study,
+                outputs=("capacitance",),
+            )
+            self.capacitance = res
+            base_name = (
+                name
+                if name is not None
+                else (self.design.name if self.design is not None else "design")
+            )
+            renderer_design_name = f"{base_name}_{self.renderer_name}"
+            setup_name = str(self.setup.get("name") or "capacitance")
+            self.sim_setup_name = setup_name
+            self.units = str(res.units)
+            self.capacitance_matrix = res.matrix
+            to_farad = float(UREG.Quantity(1.0, self.units).to("farad").magnitude)
+            passes = res.per_pass if res.per_pass is not None else [res.matrix]
+            self.capacitance_all_passes = {
+                idx + 1: df.to_numpy(dtype=float) * to_farad
+                for idx, df in enumerate(passes)
+            }
+            conv_flag = (
+                res.provenance.converged
+                if res.provenance is not None and res.provenance.converged is not None
+                else False
+            )
+            self.is_converged = bool(conv_flag)
+            return renderer_design_name, self.sim_setup_name
+
         if not self.renderer_initialized:
             self._initialize_renderer()
 
