@@ -33,6 +33,7 @@ from qiskit_metal.analyses.simulation import ScatteringImpedanceSim
 from qiskit_metal.analyses.simulation.capabilities import (
     BUILTIN,
     BackendCapabilityError,
+    check_study,
 )
 from qiskit_metal.analyses.simulation.problem import (
     DrivenStudy,
@@ -49,7 +50,16 @@ from qiskit_metal.analyses.simulation.results import (
 )
 from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
 
-_HAS_PYEPR = importlib.util.find_spec("pyEPR") is not None
+
+def _has_spec(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ModuleNotFoundError, ValueError):
+        return False
+
+
+_HAS_PYEPR = _has_spec("pyEPR")
+_HAS_PYAEDT = _has_spec("ansys.aedt.core")
 
 
 class _FakeSolutionData:
@@ -274,10 +284,13 @@ class TestPyAEDTEigenmodeAndDrivenBackend(unittest.TestCase):
         self.assertEqual(len(df_s), 3)
 
     def test_governance_builtin_aedt_hfss_still_rejected(self):
-        design = designs.DesignPlanar({}, overwrite_enabled=True)
         self.assertFalse(BUILTIN["aedt_hfss"].simulation_classes)
         with self.assertRaises(BackendCapabilityError):
-            ScatteringImpedanceSim(design, "aedt_hfss").run_sim()
+            check_study("aedt_hfss", "driven", "ScatteringImpedanceSim")
+        if _HAS_PYAEDT:
+            design = designs.DesignPlanar({}, overwrite_enabled=True)
+            with self.assertRaises(BackendCapabilityError):
+                ScatteringImpedanceSim(design, "aedt_hfss").run_sim()
 
 
 if __name__ == "__main__":
