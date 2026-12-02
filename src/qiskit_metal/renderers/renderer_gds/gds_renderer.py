@@ -2414,6 +2414,16 @@ class QGDSRenderer(QRenderer):
 
         return all_gds
 
+    @staticmethod
+    def _resolve_element_datatype(qgeometry_element, default: int) -> int:
+        """Resolve per-element GDSII datatype override (#982) or fall back to *default*."""
+        for col in ("gds_datatype", "datatype"):
+            if col in qgeometry_element:
+                val = qgeometry_element[col]
+                if val is not None and not (isinstance(val, float) and math.isnan(val)):
+                    return int(val)
+        return int(default)
+
     def _qgeometry_to_gds(
         self, qgeometry_element: pd.Series
     ) -> Union[gdstk.Polygon, gdstk.FlexPath, None]:
@@ -2452,11 +2462,12 @@ class QGDSRenderer(QRenderer):
         layer_num = int(qgeometry_element.layer)
 
         if isinstance(geom, shapely.geometry.Polygon):
+            poly_datatype = self._resolve_element_datatype(qgeometry_element, 10)
             exterior_coords = list(geom.exterior.coords)
             exterior_poly = gdstk.Polygon(
                 exterior_coords,
                 layer=layer_num,
-                datatype=10,
+                datatype=poly_datatype,
             )
 
             # Handle holes
@@ -2465,14 +2476,16 @@ class QGDSRenderer(QRenderer):
                 for hole in geom.interiors:
                     hole_coords = list(hole.coords)
                     holes.append(
-                        gdstk.Polygon(hole_coords, layer=layer_num, datatype=10)
+                        gdstk.Polygon(
+                            hole_coords, layer=layer_num, datatype=poly_datatype
+                        )
                     )
                 result = gdstk.boolean(
                     [exterior_poly],
                     holes,
                     "not",
                     layer=layer_num,
-                    datatype=10,
+                    datatype=poly_datatype,
                     precision=float(precision),
                 )
                 if len(result) != 1:
@@ -2483,6 +2496,7 @@ class QGDSRenderer(QRenderer):
             return exterior_poly
 
         if isinstance(geom, shapely.geometry.LineString):
+            path_datatype = self._resolve_element_datatype(qgeometry_element, 11)
             if not math.isnan(qgeometry_element.width):
                 use_width = qgeometry_element.width
             else:
@@ -2508,7 +2522,7 @@ class QGDSRenderer(QRenderer):
                         list(geom.coords),
                         use_width,
                         layer=layer_num,
-                        datatype=11,
+                        datatype=path_datatype,
                         tolerance=tolerance,
                     )
 
@@ -2517,7 +2531,7 @@ class QGDSRenderer(QRenderer):
                         list(geom.coords),
                         use_width,
                         layer=layer_num,
-                        datatype=11,
+                        datatype=path_datatype,
                         joins=corners,
                         bend_radius=qgeometry_element.fillet,
                         tolerance=tolerance,
