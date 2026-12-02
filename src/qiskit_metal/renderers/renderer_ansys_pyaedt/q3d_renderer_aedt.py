@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import Union, Tuple, Optional
+from typing import TYPE_CHECKING, Any, Optional, Tuple, Union
 
+from qiskit_metal.analyses.simulation.capabilities import Capabilities
 from qiskit_metal.renderers.renderer_ansys_pyaedt.pyaedt_base import QPyaedt
 from qiskit_metal.toolbox_metal.parsing import is_true
 
@@ -13,9 +14,15 @@ try:
 except ImportError:  # pragma: no cover — exercised on lite installs
     settings = None
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 import shapely
+
+if TYPE_CHECKING:
+    from qiskit_metal.analyses.simulation.problem import (
+        ElectrostaticStudy,
+        SimulationProblem,
+    )
 
 
 class QQ3DPyaedt(QPyaedt):
@@ -27,6 +34,20 @@ class QQ3DPyaedt(QPyaedt):
     """
 
     name = "aedt_q3d"
+
+    capabilities = Capabilities(
+        label="Ansys Q3D (pyaedt)",
+        studies=frozenset({"electrostatic"}),
+        simulation_classes=True,
+        junctions=frozenset({"open"}),
+        boundaries=frozenset({"pec", "open_electrostatic"}),
+        outputs=frozenset({"capacitance"}),
+        geometry=frozenset({"ground_cutouts", "thick_metal", "multi_layer"}),
+        materials=frozenset({"from_layer_stack"}),
+        adaptive_refinement=True,
+        parallel="threads",
+        requires=("quantum-metal[ansys] (pyaedt)", "Ansys AEDT"),
+    )
 
     default_setup = Dict(
         name="QQ3DPyaedt_setup",
@@ -392,8 +413,25 @@ class QQ3DPyaedt(QPyaedt):
     # c2.sim.capacitance_all_passes, _ = q3d.get_capacitance_all_passes()
     # c2.sim.capacitance_matrix
 
-    def get_capacitance_matrix(self):
-        pass
+    def get_capacitance_matrix(
+        self,
+        setup_name: str | None = None,
+        variation: str = "",
+        pass_number: int | None = None,
+    ) -> tuple[pd.DataFrame | None, str]:
+        """Return ``(capacitance_df, units)`` for the final (or selected) Q3D pass."""
+        sname = str(setup_name or self.default_setup.name)
+        all_passes = self.get_capacitance_all_passes(sname)
+        units = str(getattr(self, "_last_capacitance_units", None) or "fF")
+        if not all_passes:
+            return None, units
+        first_freq_list = next(iter(all_passes.values()))
+        dfs = [item for item in first_freq_list if isinstance(item, pd.DataFrame)]
+        if not dfs:
+            return None, units
+        if pass_number is not None and 1 <= int(pass_number) <= len(dfs):
+            return dfs[int(pass_number) - 1], units
+        return dfs[-1], units
 
     def get_capacitance_all_passes(self, setup_name: str) -> Union[dict, None]:
         """ASSUME analyze_setup() has already happened.
@@ -424,7 +462,8 @@ class QQ3DPyaedt(QPyaedt):
 
         # Pandas output should have been set prior to opening Ansys,
         # however, just confirming if changed by user through GUI.
-        settings.enable_pandas_output = True
+        if settings is not None:
+            settings.enable_pandas_output = True
 
         setup_sweep_name = f"{setup_name}: AdaptivePass"
         cap_data = self.current_app.post.get_solution_data(
@@ -434,24 +473,33 @@ class QQ3DPyaedt(QPyaedt):
             variations={"Pass": ["All"]},
         )
 
-        c1_units = cap_data.units_data  # noqa: F841
+        units_data = getattr(cap_data, "units_data", None)
+        if isinstance(units_data, dict) and units_data:
+            self._last_capacitance_units = str(next(iter(units_data.values())))
+        elif isinstance(units_data, str) and units_data:
+            self._last_capacitance_units = units_data
+        else:
+            self._last_capacitance_units = "fF"
 
-        all_cap_data_magnitude = []
-        all_cap_data_magnitude_freqs = {}
+        all_cap_data_magnitude_freqs: dict = {}
 
-        confirm_freq = cap_data.active_intrinsic["Freq"]  # Is 5.0
-        # If a list is not returned, make one so can iterate through it.
-        if isinstance(confirm_freq, float):
+        confirm_freq = cap_data.active_intrinsic["Freq"]
+        if isinstance(confirm_freq, (int, float)):
             confirm_freq = [confirm_freq]
 
+        mag_df = cap_data.full_matrix_mag_phase[0]
+        pass_list_intr = cap_data.intrinsics.get("Pass", [])
+        n_rows = (
+            min(len(pass_list_intr), len(mag_df)) if pass_list_intr else len(mag_df)
+        )
+
         for freq in confirm_freq:
-            all_cap_data_magnitude.append(freq)
-            for item in cap_data.intrinsics["Pass"]:
-                # cap_real_imag = cap_data.full_matrix_real_imag
-                cap_mag = cap_data.full_matrix_mag_phase[0].iloc[int(item) - 1]
+            per_freq: list = [freq]
+            for row_idx in range(n_rows):
+                cap_mag = mag_df.iloc[row_idx]
                 cap_mag_df = self.convert_to_dataframe(cap_mag)
-                all_cap_data_magnitude.append(cap_mag_df)
-            all_cap_data_magnitude_freqs[freq] = all_cap_data_magnitude
+                per_freq.append(cap_mag_df)
+            all_cap_data_magnitude_freqs[freq] = per_freq
         return all_cap_data_magnitude_freqs
 
     def convert_to_dataframe(self, cap_series: pd.Series) -> pd.DataFrame | None:
@@ -477,18 +525,18 @@ class QQ3DPyaedt(QPyaedt):
                 f"The names of rows={row_names} or columns={col_names} are empty."
                 f"The dataframe was not made and is None."
             )
-        else:
-            df = pd.DataFrame(
-                np.empty((len_row_names, len_col_names), dtype=object),
-                index=pd.Index(row_names),
-                columns=pd.Index(col_names),
-            )
+            return None
 
-        # for series_name in cap_series.index:
+        df = pd.DataFrame(
+            np.empty((len_row_names, len_col_names), dtype=float),
+            index=pd.Index(row_names),
+            columns=pd.Index(col_names),
+        )
+
         for series_name, value in cap_series.items():
             # ASSUME format from pyaedt, C(row_name , col_name)
-            row_name, col_name = series_name[2:-1].split(",", 1)
-            df.loc[row_name, [col_name]] = value
+            row_name, col_name = [p.strip() for p in series_name[2:-1].split(",", 1)]
+            df.loc[row_name, col_name] = float(value)
 
         return df
 
@@ -508,11 +556,92 @@ class QQ3DPyaedt(QPyaedt):
         col_names = set()
         for series_name in cap_series.index:
             # ASSUME format from pyaedt, C(row_name , col_name)
-            row_name, col_name = series_name[2:-1].split(",", 1)
+            row_name, col_name = [p.strip() for p in series_name[2:-1].split(",", 1)]
             row_names.add(row_name)
             col_names.add(col_name)
 
         return sorted(row_names), sorted(col_names)
+
+    def prepare(self, problem: "SimulationProblem") -> None:
+        """Render ``problem`` into Ansys Q3D via pyaedt gRPC."""
+        from qiskit_metal.analyses.simulation.materials import resolve_design_materials
+
+        self._problem = problem
+        self._resolved_materials = resolve_design_materials(
+            problem.design,
+            overrides=getattr(problem, "materials", None),
+        )
+        open_pins = [
+            (o.pin.component, o.pin.pin) for o in (problem.open_terminations or ())
+        ]
+        self.render_design(
+            selection=list(problem.components or []) or None,
+            open_pins=open_pins or None,
+            box_plus_buffer=bool(getattr(problem, "box_plus_buffer", True)),
+        )
+
+    def solve(self, study: "ElectrostaticStudy") -> Any:
+        """Run Q3D capacitance extraction and return Stage-1 ``Capacitance``."""
+        from qiskit_metal.analyses.simulation.materials import materials_provenance
+        from qiskit_metal.analyses.simulation.problem import ElectrostaticStudy
+        from qiskit_metal.analyses.simulation.results import (
+            Capacitance,
+            Convergence,
+            Provenance,
+        )
+
+        if not isinstance(study, ElectrostaticStudy):
+            raise TypeError(
+                f"QQ3DPyaedt expects ElectrostaticStudy, got {type(study).__name__}."
+            )
+        setup_name = str(getattr(study, "name", None) or self.default_setup.name)
+        self.add_q3d_setup(
+            name=setup_name,
+            AdaptiveFreq=float(getattr(study, "freq_ghz", 5.0) or 5.0),
+            MaxPass=int(getattr(study, "max_passes", 15) or 15),
+            MinPass=int(getattr(study, "min_passes", 2) or 2),
+            MinConvPass=int(getattr(study, "min_converged", 2) or 2),
+            PerError=float(getattr(study, "percent_error", 0.5) or 0.5),
+        )
+        self.analyze_setup(setup_name)
+        all_passes = self.get_capacitance_all_passes(setup_name)
+        units = str(getattr(self, "_last_capacitance_units", None) or "fF")
+        per_pass: list[pd.DataFrame] = []
+        if all_passes:
+            first_freq_list = next(iter(all_passes.values()))
+            per_pass = [
+                item for item in first_freq_list if isinstance(item, pd.DataFrame)
+            ]
+        if not per_pass:
+            raise RuntimeError(
+                f"Q3D setup {setup_name!r} produced no capacitance matrix."
+            )
+        final_df = per_pass[-1]
+        conv_df = pd.DataFrame(
+            {
+                "pass": list(range(1, len(per_pass) + 1)),
+                "max_C": [
+                    float(np.max(np.diag(df.to_numpy(dtype=float)))) for df in per_pass
+                ],
+            }
+        )
+        prov = Provenance(
+            backend=self.name,
+            element_order=getattr(study, "order", None) or 2,
+            converged=True,
+            materials=materials_provenance(
+                getattr(self, "_resolved_materials", {}) or {}
+            ),
+        )
+        return Capacitance(
+            matrix=final_df,
+            units=units,
+            per_pass=per_pass,
+            ground_row="solved",
+            method="q3d-pyaedt",
+            provenance=prov,
+            convergence=Convergence(table=conv_df),
+        )
 
     def render_element(
         self,

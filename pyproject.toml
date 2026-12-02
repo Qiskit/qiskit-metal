@@ -99,6 +99,10 @@
             "gmsh>=4.15.0,<5",
             "scikit-fem>=12",
         ]
+        # Solver-neutral pyEPR quantization without Ansys pyaedt.
+        epr = [
+            "pyEPR-quantum>=1.0.2",
+        ]
         full = [
             "pyside6>=6.8,!=6.12.0",  # 6.12.0 over-releases None: interpreter abort on Python < 3.12
             "qdarkstyle>=3.1",

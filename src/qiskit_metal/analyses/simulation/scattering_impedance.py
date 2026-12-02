@@ -177,6 +177,44 @@ class ScatteringImpedanceSim(QSimulation):
         # wipe data from the previous run (if any)
         self.clear_data()
 
+        if self._is_solver_backend():
+            from qiskit_metal.analyses.simulation.problem import (
+                SimulationProblem,
+                study_from_setup,
+            )
+
+            problem = SimulationProblem.from_run_args(
+                self.design,
+                components=components,
+                open_terminations=open_terminations,
+                port_list=port_list,
+                jj_to_port=jj_to_port,
+                ignored_jjs=ignored_jjs,
+                box_plus_buffer=box_plus_buffer,
+            )
+            study = study_from_setup("drivenmodal", self.setup, self.default_setup)
+            res, _ = self._run_neutral(
+                problem=problem,
+                study=study,
+                outputs=("network",),
+            )
+            self.network = res
+            base_name = (
+                name
+                if name is not None
+                else (self.design.name if self.design is not None else "design")
+            )
+            renderer_design_name = f"{base_name}_{self.renderer_name}"
+            setup_name = str(self.setup.get("name") or "driven")
+            self.sim_setup_name = setup_name
+            sweep_cfg = self.setup.get("sweep_setup") or {}
+            self.sweep_name = str(sweep_cfg.get("name") or "sweep")
+            df_z, df_y, df_s = res.to_dataframes()
+            self.param_z = df_z
+            self.param_y = df_y
+            self.param_s = df_s
+            return renderer_design_name, self.sim_setup_name
+
         if not self.renderer_initialized:
             self._initialize_renderer()
 

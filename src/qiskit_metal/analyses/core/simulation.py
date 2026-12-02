@@ -77,6 +77,17 @@ class QSimulation(QAnalysis):
         else:
             self.renderer = self.select_renderer(renderer_name)
 
+        from qiskit_metal.analyses.simulation.materials import default_materials
+
+        self.model = Dict(
+            materials=default_materials(),
+            interfaces=Dict(),
+            boundaries=None,
+            mesh_spec=None,
+        )
+        self.provenance = None
+        self.last_result = None
+
     def select_renderer(self, renderer_name: str):
         """Makes sure the renderer exists in qiskit-metal. If yes it sets the analysis
         class variables to be able to reach it easily. Else it raises an error.
@@ -250,6 +261,97 @@ class QSimulation(QAnalysis):
         preventing method name collision when sim and non-sim QAnalysis classes are inherited.
         """
         self.run_sim(*args, **kwargs)
+
+    def _is_solver_backend(self) -> bool:
+        """True when the selected renderer satisfies the Stage-3 :class:`SolverBackend` protocol."""
+        if self.renderer is None:
+            return False
+        from qiskit_metal.analyses.simulation.results import SolverBackend
+
+        return isinstance(self.renderer, SolverBackend)
+
+    def _run_neutral(
+        self,
+        *,
+        problem,
+        study,
+        outputs=(),
+    ):
+        """Run a simulation through the solver-neutral :class:`SolverBackend` contract.
+
+        Applies ``self.model`` overrides, validates capabilities and geometry
+        requirements, invokes ``renderer.prepare(problem)`` and
+        ``renderer.solve(study)``, and records provenance.
+        """
+        from qiskit_metal.analyses.simulation.capabilities import (
+            BackendCapabilityError,
+            capabilities_for,
+            requirements_from_problem,
+        )
+        from qiskit_metal.analyses.simulation.problem import (
+            LossInterface,
+            MeshSpec,
+        )
+
+        if self.model.get("boundaries") is not None and problem.boundaries.is_default:
+            problem.boundaries = self.model.boundaries
+
+        model_interfaces = self.model.get("interfaces")
+        if model_interfaces and not problem.boundaries.interfaces:
+            converted = {}
+            for key, spec in model_interfaces.items():
+                if isinstance(spec, LossInterface):
+                    converted[key] = spec
+                else:
+                    converted[key] = LossInterface(
+                        thickness=spec["thickness"],
+                        eps_r=float(spec["eps_r"]),
+                        tan_delta=float(spec["tan_delta"]),
+                    )
+            problem.boundaries.interfaces = converted
+
+        model_mesh = self.model.get("mesh_spec")
+        if (
+            isinstance(model_mesh, MeshSpec)
+            and problem.mesh.max_size is None
+            and problem.mesh.min_size is None
+            and not problem.mesh.refine
+        ):
+            problem.mesh = model_mesh
+
+        problem.materials = Dict(self.model.get("materials") or {})
+        problem.interfaces = Dict(self.model.get("interfaces") or {})
+
+        problem.validate()
+
+        caps = capabilities_for(self.renderer_name or "", self.renderer)
+        if caps is not None:
+            req = requirements_from_problem(problem, study, outputs=outputs)
+            report = caps.check(req, study)
+            if not report.ok:
+                raise BackendCapabilityError(
+                    f"{type(self).__name__}(renderer_name={self.renderer_name!r}): "
+                    f"backend {caps.label!r} cannot run this problem; missing "
+                    + ", ".join(report.missing)
+                )
+            for item in report.ignored:
+                self.logger.warning(
+                    "%s(%r) does not honor setting %r; ignoring it.",
+                    type(self).__name__,
+                    self.renderer_name,
+                    item,
+                )
+        else:
+            report = None
+
+        self.renderer.prepare(problem)
+        result = self.renderer.solve(study)
+        self.last_result = result
+        prov = getattr(result, "provenance", None)
+        if prov is None and hasattr(result, "modes"):
+            prov = getattr(result.modes, "provenance", None)
+        self.provenance = prov
+        return result, report
 
     @abstractmethod
     def run_sim(self, *args, **kwargs):

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from ast import parse
-from typing import List, Tuple, Union
+from typing import TYPE_CHECKING, Any, List, Tuple, Union
 
+import numpy as np
 import pandas as pd
 
 # pyEPR is an opt-in dep; the friendly error propagates via
@@ -14,16 +14,39 @@ except ImportError:  # pragma: no cover — exercised on lite installs
     epr = None
 
 from qiskit_metal import Dict
+from qiskit_metal.analyses.simulation.capabilities import Capabilities
 from qiskit_metal.renderers.renderer_ansys_pyaedt.hfss_renderer_aedt import QHFSSPyaedt
+
+if TYPE_CHECKING:
+    from qiskit_metal.analyses.simulation.problem import (
+        EigenmodeStudy,
+        SimulationProblem,
+    )
 
 
 class QHFSSEigenmodePyaedt(QHFSSPyaedt):
-    """Subclass of pyaedt HFSS renderer for methods unique to driven-modal solutions within HFSS.
+    """Subclass of pyaedt HFSS renderer for eigenmode simulations via gRPC.
     QPyaedt Default Options:
 
     """
 
     name = "aedt_hfss_eigenmode"
+
+    capabilities = Capabilities(
+        label="Ansys HFSS Eigenmode (pyaedt)",
+        studies=frozenset({"eigenmode"}),
+        simulation_classes=True,
+        ports=frozenset(),
+        junctions=frozenset({"inductor", "open"}),
+        boundaries=frozenset({"pec"}),
+        outputs=frozenset({"frequencies", "q", "junction_epr"}),
+        geometry=frozenset({"ground_cutouts", "thick_metal", "multi_layer"}),
+        materials=frozenset({"from_layer_stack"}),
+        adaptive_refinement=True,
+        parallel="threads",
+        requires=("quantum-metal[ansys] (pyaedt)", "Ansys AEDT"),
+        notes="Pure gRPC eigenmode + pyEPR.PyaedtDistributedAnalysis backend.",
+    )
 
     default_setup = Dict(
         name="QHFSSEigenmodePyaedt_setup",
@@ -278,8 +301,42 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
 
         return
 
-    def add_mesh(self):
-        pass
+    def add_mesh(
+        self,
+        mesh_name: str = "mesh_jj",
+        max_length: str | float | None = None,
+        objects: list[str] | None = None,
+    ):
+        """Assign local maximum element length mesh refinement in AEDT via pyaedt."""
+        app = getattr(self, "current_app", None)
+        mesh_api = getattr(app, "mesh", None) if app is not None else None
+        if mesh_api is None or not hasattr(mesh_api, "assign_length_mesh"):
+            return None
+
+        targets = list(objects) if objects is not None else []
+        if not targets and getattr(self, "assign_mesh", None):
+            targets = list(self.assign_mesh)
+        if not targets:
+            geom_table = getattr(self, "path_poly_and_junction_with_valid_comps", None)
+            if geom_table is not None and not geom_table.empty:
+                jrows = geom_table[
+                    geom_table["name"].astype(str).str.contains("rect_jj")
+                ]
+                targets = [
+                    f"JJ_rect_Lj_{row['component']}_{row['name']}"
+                    for _, row in jrows.iterrows()
+                ]
+        if not targets:
+            return None
+
+        length_val = (
+            max_length
+            if max_length is not None
+            else self._options.get("max_mesh_length_jj", "7um")
+        )
+        return mesh_api.assign_length_mesh(
+            targets, maximum_length=length_val, name=mesh_name
+        )
 
     def should_render_junction(
         self,
@@ -318,58 +375,196 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
         fock_trunc: int = None,
         numeric: bool = None,
         print_result: bool = None,
+        *,
+        use_pyaedt: bool = True,
+        aedt_version: str | None = None,
+        setup_name: str | None = None,
+        variations: list[str] | None = None,
+        data_filename: str | None = None,
     ):
         """Run EPR analysis and return the results dict.
 
-        Interpreting results:
-        - ``f_0`` [MHz]: Eigenmode frequencies from HFSS (linear).
-        - ``f_1`` [MHz]: Dressed mode frequencies (includes Lamb shift, etc.).
-        - ``f_ND`` [MHz]: Numerically diagonalized frequencies.
-        - ``chi_O1`` [MHz]: Analytic chis (cosine truncated to 4th order, first-order perturbation).
-        - ``chi_ND`` [MHz]: Numerically diagonalized chi matrix (diag = anharmonicity, off-diag = cross-Kerr).
-
-        Args:
-            dielectric_layers: Layers treated as dielectrics (defaults to ``default_pyepr_options``).
-            cos_trunc: Cosine truncation (defaults to ``default_pyepr_options``).
-            fock_trunc: Fock truncation (defaults to ``default_pyepr_options``).
-            numeric: Use numerical diagonalization (defaults to ``default_pyepr_options``).
-            print_result: Print results (defaults to ``default_pyepr_options``).
-
-        Returns:
-            dict: ``self.epr_quantum_analysis.data`` with all EPR results.
+        Defaults to pyEPR's pure-gRPC :class:`pyEPR.PyaedtDistributedAnalysis`
+        when available (avoiding Windows COM dependencies); pass
+        ``use_pyaedt=False`` to force the legacy COM ``ProjectInfo`` path.
         """
+        if epr is None:
+            raise ImportError(
+                "run_epr requires pyEPR-quantum. Install with: "
+                "pip install 'quantum-metal[epr]'"
+            )
+        if cos_trunc is None:
+            cos_trunc = self.default_pyepr_options.hamiltonian.cos_trunc
+        if fock_trunc is None:
+            fock_trunc = self.default_pyepr_options.hamiltonian.fock_trunc
+        if numeric is None:
+            numeric = self.default_pyepr_options.hamiltonian.numeric
         if print_result is None:
             print_result = self.default_pyepr_options.print_result
 
-        # Sets ANSYS to project associated with self.design
         self.activate_user_project_design()
 
-        # Connect EPR to ANSYS
+        if use_pyaedt and hasattr(epr, "PyaedtDistributedAnalysis"):
+            self.pinfo = epr.ProjectInfo(do_connect=False)
+            app = getattr(self, "current_app", None)
+            self.pinfo.project_path = str(
+                getattr(app, "project_path", "")
+                or self._options.get("project_path")
+                or ""
+            )
+            self.pinfo.project_name = str(
+                getattr(app, "project_name", "")
+                or self._options.get("project_name")
+                or ""
+            )
+            self.pinfo.design_name = str(
+                getattr(app, "design_name", "")
+                or self._options.get("design_name")
+                or ""
+            )
+            self.pinfo.setup_name = str(
+                setup_name
+                or getattr(self, "_last_setup_name", None)
+                or self.default_setup.name
+            )
+            self.setup_jjs_for_epr()
+            self.setup_dielectric_for_epr(dielectric_layers)
+
+            ver = str(aedt_version or getattr(app, "aedt_version_id", None) or "2026.1")
+            da = epr.PyaedtDistributedAnalysis(
+                self.pinfo,
+                aedt_version=ver,
+                data_filename=data_filename,
+            )
+            da._hfss = app
+            self.epr_distributed_analysis = da
+            da.do_EPR_analysis(variations=variations)
+
+            if data_filename is not None and hasattr(da, "to_quantum_analysis"):
+                qa = da.to_quantum_analysis(do_print_info=print_result)
+            else:
+                from qiskit_metal.analyses.quantization.energy_participation_ratio import (
+                    _build_quantum_analysis_from_arrays,
+                )
+
+                p_signed = np.asarray(da.PJ, dtype=float) * np.asarray(
+                    da.SJ, dtype=float
+                )
+                qa = _build_quantum_analysis_from_arrays(
+                    epr,
+                    freqs_GHz=np.asarray(da.freqs_GHz, dtype=float),
+                    Ljs_H=np.asarray(da.Ljs, dtype=float),
+                    p_signed=p_signed,
+                    junction_names=list(getattr(da, "junction_names", []) or []),
+                    do_print_info=print_result,
+                )
+            self.epr_quantum_analysis = qa
+            qa.analyze_all_variations(
+                cos_trunc=cos_trunc,
+                fock_trunc=fock_trunc,
+                print_result=print_result,
+            )
+            if print_result:
+                qa.report_results(numeric=numeric)
+            return qa.data
+
+        # Legacy COM path (use_pyaedt=False or older pyEPR without gRPC support)
         self.pinfo = epr.ProjectInfo()
-
-        # Tells pyEPR where Johsephson Junctions are located in ANSYS
         self.setup_jjs_for_epr()
-
-        # Tells pyEPR which components have dissipative elements
         self.setup_dielectric_for_epr(dielectric_layers)
-
-        # Executes the EPR analysis
         self.epr_distributed_analysis = epr.DistributedAnalysis(self.pinfo)
         self.epr_distributed_analysis.do_EPR_analysis()
-
-        # Find observable quantities from energy-partipation ratios
         self.epr_spectrum_analysis(
             cos_trunc=cos_trunc, fock_trunc=fock_trunc, print_result=print_result
         )
-
-        # Print results?
         if print_result:
             self.epr_quantum_analysis.report_results(numeric=numeric)
-
-        # Release ANSYS from pyEPR script
         self.pinfo.disconnect()
-
         return self.epr_quantum_analysis.data
+
+    def prepare(self, problem: "SimulationProblem") -> None:
+        """Render ``problem`` into HFSS eigenmode via pyaedt gRPC."""
+        from qiskit_metal.analyses.simulation.materials import resolve_design_materials
+
+        self._problem = problem
+        self._resolved_materials = resolve_design_materials(
+            problem.design,
+            overrides=getattr(problem, "materials", None),
+        )
+        open_pins = [
+            (o.pin.component, o.pin.pin) for o in (problem.open_terminations or ())
+        ]
+        ignored_jjs = [
+            (jref.component, jref.element)
+            for jref, jspec in (problem.junctions or {}).items()
+            if jspec.mode == "open"
+        ]
+        self.render_design(
+            selection=list(problem.components or []) or None,
+            open_pins=open_pins or None,
+            ignored_jjs=ignored_jjs or None,
+            box_plus_buffer=bool(getattr(problem, "box_plus_buffer", True)),
+        )
+
+    def solve(self, study: "EigenmodeStudy") -> Any:
+        """Run eigenmode solve and return Stage-1 ``EigenmodeResult``."""
+        from qiskit_metal.analyses.simulation.materials import materials_provenance
+        from qiskit_metal.analyses.simulation.problem import EigenmodeStudy
+        from qiskit_metal.analyses.simulation.results import (
+            EigenmodeResult,
+            JunctionEPR,
+            Modes,
+            Provenance,
+        )
+
+        if not isinstance(study, EigenmodeStudy):
+            raise TypeError(
+                f"QHFSSEigenmodePyaedt expects EigenmodeStudy, got {type(study).__name__}."
+            )
+        setup_name = str(getattr(study, "name", None) or self.default_setup.name)
+        self._last_setup_name = setup_name
+        setup_obj = self.add_hfss_em_setup(
+            name=setup_name,
+            MinimumFrequency=float(getattr(study, "min_freq_ghz", 5.0) or 5.0),
+            NumModes=int(getattr(study, "n_modes", 1)),
+            MaxDeltaFreq=float(getattr(study, "max_delta_f", 0.5) or 0.5),
+            MaximumPasses=int(getattr(study, "max_passes", 10) or 10),
+        )
+        actual_name = getattr(setup_obj, "name", None) or setup_name
+        self.analyze_setup(actual_name)
+        self.run_epr(
+            use_pyaedt=True,
+            setup_name=actual_name,
+            print_result=False,
+        )
+
+        da = getattr(self, "epr_distributed_analysis", None)
+        freqs = np.asarray(getattr(da, "freqs_GHz", []), dtype=float)
+        pj = getattr(da, "PJ", None)
+        sj = getattr(da, "SJ", None)
+        ljs = getattr(da, "Ljs", None)
+        jnames = list(getattr(da, "junction_names", []) or [])
+        jepr = None
+        if pj is not None and ljs is not None and len(jnames):
+            p_arr = np.asarray(pj, dtype=float)
+            s_arr = (
+                np.asarray(sj, dtype=float) if sj is not None else np.ones_like(p_arr)
+            )
+            jepr = JunctionEPR(
+                p=p_arr * s_arr,
+                junctions=jnames,
+                L=np.asarray(ljs, dtype=float),
+            )
+        prov = Provenance(
+            backend=self.name,
+            element_order=getattr(study, "order", None) or 1,
+            converged=True,
+            materials=materials_provenance(
+                getattr(self, "_resolved_materials", {}) or {}
+            ),
+        )
+        modes = Modes(freq_ghz=freqs, q=None, fields=da, provenance=prov)
+        return EigenmodeResult(modes=modes, junction_epr=jepr, provenance=prov)
 
     def setup_jjs_for_epr(self):
         """
