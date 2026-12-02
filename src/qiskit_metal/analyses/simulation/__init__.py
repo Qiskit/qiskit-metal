@@ -44,8 +44,13 @@ from qiskit_metal.analyses.simulation.results import (
     Provenance,
     SolverBackend,
 )
+from qiskit_metal.analyses.simulation.surrogate import (
+    AnalyticTransmonBackend,
+    SurrogateBackend,
+)
 
 __all__ = [
+    "AnalyticTransmonBackend",
     "Capacitance",
     "Convergence",
     "EigenmodeResult",
@@ -60,6 +65,7 @@ __all__ = [
     "Provenance",
     "ScatteringImpedanceSim",
     "SolverBackend",
+    "SurrogateBackend",
     "UnresolvedMaterialError",
     "default_materials",
     "materials_provenance",
