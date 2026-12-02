@@ -38,9 +38,18 @@ from qiskit_metal.analyses.simulation import (
 )
 from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
 
-_HAS_SKFEM = importlib.util.find_spec("skfem") is not None
-_HAS_GMSH = importlib.util.find_spec("gmsh") is not None
-_HAS_PYEPR = importlib.util.find_spec("pyEPR") is not None
+
+def _has_spec(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
+_HAS_SKFEM = _has_spec("skfem")
+_HAS_GMSH = _has_spec("gmsh")
+_HAS_PYEPR = _has_spec("pyEPR")
+_HAS_PYEPR_IMMITTANCE = _has_spec("pyEPR.calcs.immittance")
 
 
 class TestSparseFactorizer(unittest.TestCase):
@@ -403,7 +412,7 @@ class TestPackageFEMAndQSkfemRenderer(unittest.TestCase):
         rel_grad_err = abs(grad[0, 0] - fd) / abs(fd)
         self.assertLess(rel_grad_err, 1e-7)
 
-        if _HAS_PYEPR:
+        if _HAS_PYEPR_IMMITTANCE:
             band = np.linspace(max(0.5e9, freqs[0] - 1.5e9), freqs[0] + 1.5e9, 40)
             bbq = rom.to_bbq(band, lj, cos_trunc=6, fock_trunc=6)
             self.assertIsNotNone(bbq)
