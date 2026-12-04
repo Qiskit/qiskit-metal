@@ -354,18 +354,22 @@ class QQ3DPyaedt(QPyaedt):
 
     #     a=5
 
-    def analyze_setup(self, setup_name: str):
+    def analyze_setup(self, setup_name: str) -> bool:
         """Run a specific solution setup in Ansys Q3D.
 
         Args:
             setup_name (str): Name of setup.
+
+        Returns:
+            bool: Value returned from pyaedt.analyze_setup(), or False if the
+            nets could not be identified.
         """
         # Activate project_name and design_name before anything else
         self.activate_user_project_design()
 
         if setup_name in self.current_app.setup_names:
             if self.current_app.auto_identify_nets():
-                self.current_app.analyze_setup(setup_name)
+                return self.current_app.analyze_setup(setup_name)
             else:
                 self.logger.warning(
                     "Auto Identify Nets returned False. "
@@ -379,13 +383,14 @@ class QQ3DPyaedt(QPyaedt):
             )
             self.add_q3d_setup(setup_name)
             if self.current_app.auto_identify_nets():
-                self.current_app.analyze_setup(setup_name)
+                return self.current_app.analyze_setup(setup_name)
             else:
                 self.logger.warning(
                     "Auto Identify Nets returned False. "
                     "Please review your design to see what is failing. "
                     "Within Ansys, press simulation in the tab, then validate (green check mark)."
                 )
+        return False
 
     # Below commands are from a notebook which shows abstraction usage.
     # c2.sim.capacitance_matrix, c2.sim.units = q3d.get_capacitance_matrix()

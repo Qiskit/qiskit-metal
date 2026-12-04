@@ -937,6 +937,19 @@ class TestRenderers(unittest.TestCase):
         self.assertEqual(matrices[1].loc["a", "b"], 5.5)  # magnitude of -5.5
         self.assertEqual(matrices[2].loc["b", "b"], 92.0)
 
+    def test_pyaedt_q3d_analyze_setup_returns_result(self):
+        """QQ3DPyaedt.analyze_setup() dropped pyaedt's result and returned
+        None; like the HFSS renderers it now returns it, and False when the
+        nets can't be identified."""
+        renderer = object.__new__(QQ3DPyaedt)
+        renderer._design = MagicMock()
+        renderer.activate_user_project_design = MagicMock()
+        renderer.current_app = MagicMock(setup_names=["Setup"])
+        renderer.current_app.analyze_setup.return_value = True
+        self.assertIs(renderer.analyze_setup("Setup"), True)
+        renderer.current_app.auto_identify_nets.return_value = False
+        self.assertIs(renderer.analyze_setup("Setup"), False)
+
     def test_pyaedt_eigenmode_analyze_setup_adds_missing_setup(self):
         """QHFSSEigenmodePyaedt.analyze_setup() added a missing setup with
         add_hfss_dm_setup, which only the driven-modal class has
