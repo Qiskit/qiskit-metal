@@ -6,6 +6,18 @@ For the offical user-facing changelog for a particular release can be found in t
 
 The changelog for all releases can be found in the release page: [![Releases](https://img.shields.io/github/release/Qiskit/qiskit-metal.svg?style=popout-square)](https://github.com/Qiskit/qiskit-metal/releases)
 
+## Unreleased
+
+### Behavior changes
+
+- **The `[ansys]` and `[full]` extras now require pyaedt ≥ 1.0.1 on every Python version.** pyaedt 0.2x is no longer supported; before, Python < 3.14 got `pyaedt>=0.21,<0.24`. pyaedt 1.x supports Python 3.10 and later and has no numpy cap. The pyaedt renderers already call pyaedt 1.x by its current keyword names (#1272), and every keyword call in `renderer_ansys_pyaedt/` matches a parameter in both pyaedt 1.0.1 and 1.10. The broadband driven-modal setup now passes `low_frequency=` / `high_frequency=` by name. pyaedt 1.x does not support AEDT releases older than 2022.2 (pyaedt 0.21 still drove them over COM), so the pyaedt renderers (`QHFSSEigenmodePyaedt`, `QHFSSDrivenmodalPyaedt`, `QQ3DPyaedt`) now need AEDT 2022.2 or newer. The COM renderers (`QHFSSRenderer`, `QQ3DRenderer`) and `run_epr()` go through pyEPR, not pyaedt, and are unaffected. If you need pyaedt 0.2x, or the pyaedt renderers on AEDT older than 2022.2, stay on quantum-metal 0.10.2.
+
+### Fixed
+
+- **`QQ3DPyaedt.get_capacitance_all_passes()` raised `AttributeError: 'dict' object has no attribute 'iloc'`.** It read pyaedt's `full_matrix_mag_phase[0]` as a DataFrame, but pyaedt (0.21 and 1.x alike) returns it as `{expression: ndarray}`. It now reads each expression per pass with `SolutionData.get_expression_data()`, and each frequency gets its own list. A new test runs the method on pyaedt's own `SolutionData`. Checked in AEDT 2026.1 with the Q3D multiplanar tutorial on Python 3.12 and pyaedt 1.7: three per-pass matrices, and the last pass matches AEDT's `LastAdaptive` solution.
+- **`QQ3DPyaedt.analyze_setup()` returned `None`.** It now returns pyaedt's result, as the HFSS renderers do, and `False` when Q3D can't identify the nets.
+- **Docstrings in the pyaedt renderers** used pyaedt 0.x paths (`from pyaedt.hfss import Hfss`, `pyaedt.modules.SolveSetup.SetupHFSS`, ...); they now use `ansys.aedt.core`.
+
 ## Quantum Metal v0.10.2 (pyaedt 1.x renderers)
 
 ### Fixed

@@ -87,9 +87,12 @@ versa.
 ### pyaedt (upstream)
 
 Ansys's official Python interface to AEDT. New track at
-`renderer_ansys_pyaedt/` uses it. Pinned `>=0.21,<0.24` on Python < 3.14
-(bugs in 0.24, noted Jan 2026) and `>=1.0.1` on 3.14, where the 0.2x
-line cannot install. 1.x is not yet validated against real AEDT.
+`renderer_ansys_pyaedt/` uses it. Pinned `>=1.0.1` on every Python
+(0.2x dropped in #1275). pyaedt 1.x does not support AEDT older than
+2022.2, so neither do the pyaedt renderers; the COM renderers go
+through pyEPR and are unaffected. Validated against AEDT 2026.1 on
+pyaedt 1.7 and 1.10: eigenmode solve + EPR, driven-modal ports + sweep,
+Q3D capacitance per pass (#1185, #1272, #1275).
 
 ### Ansys AEDT (the proprietary backend)
 

@@ -113,7 +113,7 @@ class QHFSSEigenmodePyaedt(QHFSSPyaedt):
             BasisOrder (int, optional): Basis order. Defaults to self.default_setup.
 
         Returns:
-            new_setup (pyaedt.modules.SolveSetup.SetupHFSS): pyAEDT simulation setup object.
+            new_setup (ansys.aedt.core.modules.solve_setup.SetupHFSS): pyAEDT simulation setup object.
 
         """
 

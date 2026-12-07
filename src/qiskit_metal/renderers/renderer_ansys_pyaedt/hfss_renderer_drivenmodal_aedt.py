@@ -124,7 +124,7 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
                                     Defaults to self.default_setup.
 
         Returns:
-            new_setup (pyaedt.modules.SolveSetup.SetupHFSS): pyAEDT simulation setup object.
+            new_setup (ansys.aedt.core.modules.solve_setup.SetupHFSS): pyAEDT simulation setup object.
         """
 
         self.activate_user_project_design()
@@ -180,10 +180,8 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
             new_setup.props["MaximumPasses"] = MaximumPasses
         elif SolveType == "Broadband":
             new_setup.enable_adaptive_setup_broadband(
-                # Positional: pyaedt 0.2x spells this keyword "high_frquency",
-                # pyaedt 1.x spells it "high_frequency".
-                f"{BroadbandLowFreq}GHz",
-                f"{BroadbandHighFreq}GHz",
+                low_frequency=f"{BroadbandLowFreq}GHz",
+                high_frequency=f"{BroadbandHighFreq}GHz",
                 max_passes=MaximumPasses,
                 max_delta_s=MaxDeltaE,
             )
@@ -241,7 +239,7 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
                                      Defaults to 250.
 
         Returns:
-            sweep (pyaedt.modules.SolveSweeps.SweepHFSS): pyAEDT frequency sweep object.
+            sweep (ansys.aedt.core.modules.solve_sweeps.SweepHFSS): pyAEDT frequency sweep object.
         """
 
         if setup_name in self.current_app.setup_names:
@@ -392,7 +390,7 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
         Args:
             dm_solution_data (dict): This method will add key value
                                     of magnitude and phase to this dict.
-            dm_data (pyaedt.modules.solutions.SolutionData): This holds
+            dm_data (ansys.aedt.core.visualization.post.solution_data.SolutionData): This holds
                         the result of get_solution_data.
         """
         # index 0 is magnitude, 1 is phase
@@ -405,7 +403,7 @@ class QHFSSDrivenmodalPyaedt(QHFSSPyaedt):
         Args:
             dm_solution_data (dict): This method will add key value
                                 of real and imaginary format to this dict.
-            dm_data (pyaedt.modules.solutions.SolutionData): This holds
+            dm_data (ansys.aedt.core.visualization.post.solution_data.SolutionData): This holds
                         the result of get_solution_data.
         """
         # index 0 is real, 1 is imaginary

@@ -249,19 +249,21 @@ lowest-direct` under numpy 2.0.0 (py3.12) and numpy 1.24.2 (py3.11):
 the failures match a newest-version run exactly (only missing
 extras). If a floor is lowered, re-run that check.
 
-### `pyaedt<0.24` stays on Python < 3.14
+### pyaedt is `>=1.0.1` everywhere (0.2x dropped)
 
-**Symptom**: pyaedt 0.24 was buggy as of Jan 2026.
+**History**: until #1275 the pin was `>=0.21,<0.24` on Python < 3.14
+(0.24 was buggy as of Jan 2026) and `>=1.0.1` on 3.14, because 0.2x
+requires `numpy<2.3` and numpy's first cp314 wheels are 2.3.2.
 
-**Cause**: noted in `pyproject.toml` comment. pyaedt 0.2x also
-requires `numpy<2.3`, and numpy's first cp314 wheels are 2.3.2, so
-the vetted range cannot install on 3.14.
-
-**Fix**: environment markers. `>=0.21,<0.24` on Python < 3.14 and
-`>=1.0.1` on 3.14. The pyaedt renderer is not validated against real
-AEDT on 1.x; treat 3.14 + `[ansys]` as untested until someone runs it
-with AEDT. AWS Palace integration is the intended unblock for the
-broader pyaedt situation.
+**Now**: `>=1.0.1` on every Python. The renderers use pyaedt 1.x's
+keyword names (0.2x accepted the old ones only as deprecated aliases,
+#1272), and `SolutionData.full_matrix_mag_phase` is
+`{expression: ndarray}`, not a DataFrame, in 0.21 and 1.x alike; read
+per-sweep values with `get_expression_data(..., sweeps=...)`.
+pyaedt 1.x does not support AEDT older than 2022.2. Live runs against
+AEDT 2026.1 are listed in #1272 and #1275; none of this runs in CI.
+AWS Palace integration is the intended unblock for the broader pyaedt
+situation.
 
 ## Qt / GUI / lazy-import
 
